@@ -233,10 +233,14 @@ export async function render(root, ctx) {
         </div>`
             : '';
 
+    const dailyMaxNew = Number(ctx.store.settings?.zhMaxNew ?? 10);
+    const dailyNew = Math.min(Number(ctx.store.settings?.zhNewPerDay ?? 5), dailyMaxNew);
+    const dailyReview = Math.min(Number(ctx.store.settings?.zhReviewPerDay ?? 15), 100 - dailyNew);
+    const dailyTarget = Math.max(1, dailyReview + dailyNew);
     const chips = `
         <div class="row wrap" style="margin-top:16px;gap:7px">
-            <span class="chip">目标 ${ctx.store.settings?.dailyTotal ?? 20} 词</span>
-            <span class="chip">新词 ${ctx.store.settings?.newPerDay ?? 5} 个</span>
+            <span class="chip">目标 ${dailyTarget} 词</span>
+            <span class="chip">复习 ${dailyReview} · 新词 ${dailyNew}</span>
             <span class="chip">🔥 连续 ${streak} 天</span>
             <span class="chip">${todayData.lang === 'en' ? '英语模式' : '语文听写'}</span>
         </div>`;

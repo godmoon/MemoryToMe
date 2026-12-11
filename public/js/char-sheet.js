@@ -1,11 +1,4 @@
-import { escapeHtml, fmtDateCN, openModal, speak } from './utils.js';
-
-function voiceOptions(settings = {}) {
-    return {
-        rate: Number(settings.speechRate) || 0.85,
-        voiceURI: settings.voiceURI || '',
-    };
-}
+import { escapeHtml, fmtDateCN, openModal, speakFor } from './utils.js';
 
 function normalizeWords(words) {
     if (!Array.isArray(words)) return [];
@@ -73,9 +66,8 @@ export function openCharSheet(entries, options = {}) {
         {
             className: 'char-sheet-panel',
             onMount(panel) {
-                const { rate, voiceURI } = voiceOptions(settings);
                 panel.querySelector('#sheet-speak')?.addEventListener('click', () => {
-                    speak(list.map((entry) => entry.char).join('，'), 'zh', rate, voiceURI);
+                    speakFor(list.map((entry) => entry.char).join('，'), 'zh', settings);
                 });
 
                 panel.querySelector('#sheet-print')?.addEventListener('click', () => {
@@ -100,7 +92,6 @@ export function openCharPractice(entry, options = {}) {
     if (!entry || !entry.char) return;
     const settings = options.settings || {};
     const words = normalizeWords(entry.words);
-    const { rate, voiceURI } = voiceOptions(settings);
     const count = Number(entry.count) || 0;
 
     openModal(
@@ -157,7 +148,7 @@ export function openCharPractice(entry, options = {}) {
                 let visible = true;
 
                 panel.querySelector('#practice-speak')?.addEventListener('click', () => {
-                    speak(entry.char, 'zh', rate, voiceURI);
+                    speakFor(entry.char, 'zh', settings);
                 });
 
                 toggle?.addEventListener('click', () => {

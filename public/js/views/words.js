@@ -8,7 +8,7 @@ import {
     dueText,
     escapeHtml,
     fmtDateCN,
-    speak,
+    speakFor,
     statusBadge,
     toast,
     todayStr,
@@ -941,7 +941,7 @@ export async function renderDetail(root, ctx, id) {
                 <div class="stack">
                     <div class="card card-pad">
                         <div class="section-head" style="margin-bottom:8px">
-                            <div><h2>易错字</h2><p>点一个字可以单独练，看看它还出现在哪些词里。</p></div>
+                            <div><h2>易错字</h2><p>同一次听写里同一个字只算一次。点字可以单独练，看看它还出现在哪些词里。</p></div>
                             <a class="chip chip-btn" href="#/chars">全部 →</a>
                         </div>
                         ${
@@ -1030,7 +1030,7 @@ export async function renderDetail(root, ctx, id) {
     }
 
     root.querySelector('#speak-word').addEventListener('click', () => {
-        speak(word.text, word.lang, ctx.store.settings?.speechRate ?? 0.85, ctx.store.settings?.voiceURI || '');
+        speakFor(word.text, word.lang, ctx.store.settings || {});
     });
 
     // 点易错字：看它出现在哪些词里，也可以单独练

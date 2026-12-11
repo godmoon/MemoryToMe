@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     new_count INTEGER NOT NULL DEFAULT 0,
     review_count INTEGER NOT NULL DEFAULT 0,
     error_count INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
     config TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS session_items (
     result TEXT,
     chars_wrong TEXT NOT NULL DEFAULT '[]',
     answered_at TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, position),
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
     FOREIGN KEY (word_id) REFERENCES words(id) ON DELETE CASCADE
@@ -96,6 +98,61 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS math_sessions (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    grade INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    target_count INTEGER NOT NULL,
+    streak_required INTEGER NOT NULL,
+    max_count INTEGER NOT NULL,
+    answered_count INTEGER NOT NULL DEFAULT 0,
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    wrong_count INTEGER NOT NULL DEFAULT 0,
+    current_streak INTEGER NOT NULL DEFAULT 0,
+    best_streak INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_math_sessions_date ON math_sessions(date, status);
+
+CREATE TABLE IF NOT EXISTS math_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    expression TEXT NOT NULL,
+    answer_json TEXT NOT NULL,
+    user_answer TEXT,
+    is_correct INTEGER,
+    answered_at TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (session_id, position),
+    FOREIGN KEY (session_id) REFERENCES math_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_math_items_session ON math_items(session_id, position);
+CREATE INDEX IF NOT EXISTS idx_math_items_answered ON math_items(answered_at);
+
+-- 学习积分：每科每天一条，完成当天任务时写入
+CREATE TABLE IF NOT EXISTS subject_points (
+    date TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    streak_day INTEGER NOT NULL DEFAULT 0,
+    attendance_points REAL NOT NULL DEFAULT 0,
+    accuracy REAL,
+    performance_points REAL NOT NULL DEFAULT 0,
+    total_points REAL NOT NULL DEFAULT 0,
+    correct INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (date, subject)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subject_points_date ON subject_points(date);
 `);
 
 // 旧库没有新列时补上，避免升级后启动失败
@@ -108,20 +165,36 @@ function ensureColumn(table, column, definition) {
 
 // advance_rank > 0 表示被“提前”，数字越小越先复习
 ensureColumn('words', 'advance_rank', 'INTEGER NOT NULL DEFAULT 0');
+// 学习时间统计：老库补上用时字段
+ensureColumn('sessions', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('session_items', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
 
 export const DEFAULT_SETTINGS = {
-    dailyTotal: 20,
-    newPerDay: 5,
-    maxNew: 10,
+    // 语文、英语各自维护每日复习量、新词量和单日新词上限
+    zhReviewPerDay: 15,
+    zhNewPerDay: 5,
+    zhMaxNew: 10,
+    enReviewPerDay: 15,
+    enNewPerDay: 5,
+    enMaxNew: 10,
     order: 'mixed',
     showPinyin: true,
     autoSpeak: true,
     speechRate: 0.85,
     voiceURI: '',
     enVoiceURI: '',
+    // 默认使用 Edge 在线自然语音，失败时前端自动回退到浏览器朗读
+    ttsEngine: 'edge',
+    edgeZhVoice: 'zh-CN-XiaoxiaoNeural',
+    edgeEnVoice: 'en-US-AriaNeural',
+    ttsCacheDays: 90,
+    ttsCacheMaxMb: 500,
     theme: 'paper',
     lang: 'zh',
     showMeaning: true,
+    // 数学每日任务：年级和每天要做对的题数；连对要求与上限由服务端自动计算
+    mathGrade: 3,
+    mathDailyCount: 30,
 };
 
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
@@ -142,7 +215,51 @@ export function getSettings() {
         const value = readSetting(key);
         result[key] = value === undefined ? DEFAULT_SETTINGS[key] : value;
     }
+
+    // 旧版本只有一组 dailyTotal / newPerDay / maxNew。
+    // 升级时把“总词量 - 新词”拆成复习数量，语文、英语先沿用同一份旧值。
+    const legacyTotal = readSetting('dailyTotal');
+    if (legacyTotal !== undefined) {
+        const legacyNew = Number(readSetting('newPerDay') ?? 5);
+        const legacyMax = Number(readSetting('maxNew') ?? 10);
+        const legacyReview = Math.max(0, Number(legacyTotal) - legacyNew);
+        const legacy = {
+            zhReviewPerDay: legacyReview,
+            zhNewPerDay: legacyNew,
+            zhMaxNew: legacyMax,
+            enReviewPerDay: legacyReview,
+            enNewPerDay: legacyNew,
+            enMaxNew: legacyMax,
+        };
+        for (const [key, value] of Object.entries(legacy)) {
+            if (readSetting(key) === undefined) result[key] = value;
+        }
+    }
     return result;
+}
+
+/**
+ * 把“语文/英语分开的每日计划”换算成 buildPlan 认识的通用格式。
+ * 每天总词量 = 复习数量 + 实际可用的新词数量（受新词上限约束）。
+ */
+export function planSettings(settings, lang = 'zh') {
+    const en = lang === 'en';
+    const reviewValue = Number(en ? settings.enReviewPerDay : settings.zhReviewPerDay);
+    const newValue = Number(en ? settings.enNewPerDay : settings.zhNewPerDay);
+    const maxValue = Number(en ? settings.enMaxNew : settings.zhMaxNew);
+
+    const reviewPerDay = Math.min(100, Math.max(0, Number.isFinite(reviewValue) ? reviewValue : 15));
+    const maxNew = Math.min(50, Math.max(0, Number.isFinite(maxValue) ? maxValue : 10));
+    const newPerDay = Math.min(maxNew, Math.min(50, Math.max(0, Number.isFinite(newValue) ? newValue : 5)));
+    // 单日总词量仍保持最多 100；两个数相加超过 100 时优先保留新词额度
+    const reviewFinal = Math.min(reviewPerDay, 100 - newPerDay);
+
+    return {
+        ...settings,
+        dailyTotal: Math.max(1, reviewFinal + newPerDay),
+        newPerDay,
+        maxNew,
+    };
 }
 
 export function saveSettings(patch) {

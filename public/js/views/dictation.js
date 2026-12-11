@@ -3,7 +3,8 @@ import { saveSettings, store } from '../store.js';
 import {
     escapeHtml,
     kindBadge,
-    speak,
+    prefetchSpeech,
+    speakFor,
     stopSpeaking,
     toast,
     confirmDialog,
@@ -55,6 +56,7 @@ function dotsHTML(total, current, wrongSet, items) {
 }
 
 export async function render(root, ctx, id) {
+    let speakSeq = 0;
     root.innerHTML = `
         <div class="page-loading">
             <div class="loader"></div>
@@ -133,6 +135,33 @@ export async function render(root, ctx, id) {
         return items[index];
     }
 
+    // 学习用时：记录每个词从出现到翻页的时间，翻页时上报给服务端
+    let wordShownAt = null;
+    let timedPosition = null;
+    const postTime = (position, elapsedMs) => {
+        if (!elapsedMs) return;
+        api.post(`/api/sessions/${id}/time`, { position, elapsedMs }).catch(() => {});
+    };
+    function markWordShown() {
+        const item = current();
+        if (!item || timedPosition === item.position) return;
+        timedPosition = item.position;
+        wordShownAt = performance.now();
+    }
+    function flushWordTime({ beacon = false } = {}) {
+        if (wordShownAt === null) return;
+        const elapsedMs = Math.min(1800000, Math.max(0, Math.round(performance.now() - wordShownAt)));
+        const position = timedPosition;
+        wordShownAt = null;
+        if (elapsedMs < 500) return;
+        if (beacon && navigator.sendBeacon) {
+            const payload = new Blob([JSON.stringify({ position, elapsedMs })], { type: 'application/json' });
+            navigator.sendBeacon(`/api/sessions/${id}/time`, payload);
+        } else {
+            postTime(position, elapsedMs);
+        }
+    }
+
     function saveIndex() {
         try {
             localStorage.setItem(INDEX_KEY, String(index));
@@ -167,6 +196,7 @@ export async function render(root, ctx, id) {
     }
 
     function render() {
+        markWordShown();
         const item = current();
         const word = item.word;
         // 记录已经听过的词，批改时只批改这些
@@ -237,13 +267,18 @@ export async function render(root, ctx, id) {
     function speakCurrent() {
         const word = current().word;
         const orb = root.querySelector('#speak');
+        const seq = (speakSeq += 1);
         if (orb) orb.classList.add('speaking');
-        speak(word.text, word.lang, store.settings?.speechRate ?? 0.85, store.settings?.voiceURI || '').then(() => {
-            orb?.classList.remove('speaking');
+        speakFor(word.text, word.lang, store.settings || {}).then(() => {
+            if (seq === speakSeq) orb?.classList.remove('speaking');
         });
+        // 提前准备下一句，翻到下一个词时能马上出声
+        const nextWord = items[index + 1]?.word;
+        if (nextWord) prefetchSpeech(nextWord.text, nextWord.lang, store.settings || {});
     }
 
     function goTo(nextIndex) {
+        flushWordTime();
         index = clampIndex(nextIndex, items.length - 1);
         saveIndex();
         peek = false;
@@ -261,6 +296,7 @@ export async function render(root, ctx, id) {
     }
 
     function finish() {
+        flushWordTime();
         stopSpeaking();
         saveIndex();
         ctx.navigate(`#/review/${id}`);
@@ -274,7 +310,13 @@ export async function render(root, ctx, id) {
             confirmText: '保存并离开',
             cancelText: '继续听写',
         });
-        if (ok) ctx.navigate('#/today');
+        if (ok) {
+            flushWordTime();
+            ctx.navigate('#/today');
+        } else if (timedPosition !== null) {
+            // 取消离开后接着计时，弹窗期间的时间不计入
+            wordShownAt = performance.now();
+        }
     }
 
     function bind() {
@@ -375,8 +417,23 @@ export async function render(root, ctx, id) {
     render();
     document.addEventListener('keydown', onKey);
 
+    // 切到后台时先结算当前词的用时，回来再重新计时，避免挂机时间也算进去
+    const onVisibility = () => {
+        if (document.hidden) {
+            flushWordTime({ beacon: true });
+        } else if (timedPosition !== null) {
+            wordShownAt = performance.now();
+        }
+    };
+    const onPageHide = () => flushWordTime({ beacon: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
     const cleanup = () => {
+        flushWordTime({ beacon: true });
         document.removeEventListener('keydown', onKey);
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('pagehide', onPageHide);
         stopSpeaking();
         window.removeEventListener('hashchange', cleanup);
     };

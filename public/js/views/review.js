@@ -4,9 +4,11 @@ import {
     dueText,
     escapeHtml,
     fmtDateCN,
+    fmtDuration,
     kindBadge,
     pinyinPairs,
     pct,
+    pointsEarnedHtml,
     toast,
     todayStr,
 } from '../utils.js';
@@ -126,12 +128,15 @@ function resultWord(word, charsWrong) {
 /** 汇总本次成绩里标红的字，用于成绩页的“本次易错字”和默写单。 */
 function collectResultWrongChars(items) {
     const map = new Map();
+    // 同一次听写里，同一个字只算 1 次：不管它在词里出现几次，
+    // 或者同时出现在这次听写的几个词里。
+    const seen = new Set();
     for (const item of items) {
         if (item.word.lang === 'en' || item.result !== 'wrong') continue;
         const chars = Array.from(item.word.text);
         const pairs = pinyinPairs(item.word.text, item.word.pinyin);
         const indexes = Array.isArray(item.charsWrong) && item.charsWrong.length
-            ? item.charsWrong
+            ? [...new Set(item.charsWrong)]
             : chars.map((_, index) => index);
         for (const index of indexes) {
             const char = chars[index];
@@ -141,7 +146,10 @@ function collectResultWrongChars(items) {
                 entry = { char, pinyin: '', count: 0, words: new Set() };
                 map.set(char, entry);
             }
-            entry.count += 1;
+            if (!seen.has(char)) {
+                seen.add(char);
+                entry.count += 1;
+            }
             entry.words.add(item.word.text);
             if (!entry.pinyin && pairs[index]?.py) entry.pinyin = pairs[index].py;
         }
@@ -216,7 +224,7 @@ function renderResult(root, ctx, session, { remaining = 0 } = {}) {
                 <h1>${correct} 个记住 · ${wrong} 个再练</h1>
                 <p>${session.lang === 'en' ? '英语单词' : '语文听写'} · 本次批改 ${total} 个词${
                     remaining > 0 ? ` · 还剩 ${remaining} 个没听` : ''
-                }</p>
+                }${session.elapsedMs ? ` · 用时 ${fmtDuration(session.elapsedMs)}` : ''}</p>
                 <div class="hero-actions" style="justify-content:center;margin-top:18px">
                     ${
                         remaining > 0
@@ -233,12 +241,14 @@ function renderResult(root, ctx, session, { remaining = 0 } = {}) {
                 <div class="stat-tile"><b>${pct(score)}</b><span>本次正确率</span></div>
             </div>
 
+            ${pointsEarnedHtml(session.points)}
+
             ${
                 session.lang === 'en'
                     ? ''
                     : `<div class="card card-pad">
                 <div class="section-head" style="margin-bottom:12px">
-                    <div><h2>本次易错字</h2><p>点一个字单独练，或者生成默写单多写几遍。</p></div>
+                    <div><h2>本次易错字</h2><p>同一次听写里同一个字只算一次。点字单独练，或者生成默写单多写几遍。</p></div>
                     <span class="badge ${wrongChars.length ? 'badge-coral' : 'badge-jade'}">${wrongChars.length} 个字</span>
                 </div>
                 ${
@@ -287,6 +297,19 @@ function renderResult(root, ctx, session, { remaining = 0 } = {}) {
 }
 
 function renderGrading(root, ctx, session) {
+    let gradingStarted = performance.now();
+    let gradingRecorded = false;
+    const elapsedSoFar = () => Math.min(1800000, Math.max(0, Math.round(performance.now() - gradingStarted)));
+    // 没提交就离开批改页时，也把这部分学习时间记上
+    const flushGrading = () => {
+        if (gradingRecorded) return;
+        const elapsedMs = elapsedSoFar();
+        if (elapsedMs < 500) return;
+        gradingRecorded = true;
+        api.post(`/api/sessions/${session.id}/time`, { elapsedMs }).catch(() => {
+            gradingRecorded = false;
+        });
+    };
     const total = session.total || session.items.length || 0;
     const heard = loadHeard(session.id);
     if (!heard.size) {
@@ -342,6 +365,8 @@ function renderGrading(root, ctx, session) {
             </div>`;
         return;
     }
+
+    window.addEventListener('hashchange', flushGrading, { once: true });
 
     const state = new Map();
     for (const item of gradingItems) {
@@ -469,8 +494,10 @@ function renderGrading(root, ctx, session) {
                 charsWrong: wrongCharIndexes(item.word, st),
             };
         });
+        const elapsedMs = elapsedSoFar();
+        gradingRecorded = true;
         try {
-            const result = await api.post(`/api/sessions/${session.id}/submit`, { items });
+            const result = await api.post(`/api/sessions/${session.id}/submit`, { items, elapsedMs });
 
             // 已经批改过的词，不再保留听写时的标红
             const marks = loadMarks(session.id);
@@ -503,6 +530,9 @@ function renderGrading(root, ctx, session) {
             toast(error.message, 'error');
             submitButton.disabled = false;
             submitButton.textContent = '提交成绩';
+            // 这次没提交成功，重新计时，避免下次把同一段时间再算一遍
+            gradingRecorded = false;
+            gradingStarted = performance.now();
         }
     });
 }

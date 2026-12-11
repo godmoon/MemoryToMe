@@ -9,6 +9,7 @@ import {
     getWord,
     insertReview,
     insertWord,
+    planSettings,
     saveSettings,
     wordFromRow,
 } from './db.js';
@@ -17,8 +18,22 @@ import { autoPinyin, splitPinyin } from './pinyin.js';
 import { parseImport } from './parse.js';
 import { addDays, clamp, diffDays, normKey, normalizeText, safeJson, todayStr } from './util.js';
 import { getBook, importBook, importEnglishPack, listBooks, listEnglishPacks, bookMeta } from './textbooks.js';
+import { mathApi } from './math.js';
+import { getSubjectPoints, pointsSummary, refreshDailyPoints } from './points.js';
+import {
+    cleanupTts,
+    clearTts,
+    defaultTtsVoice,
+    isKnownTtsVoice,
+    synthesize,
+    ttsStats,
+    TTS_VOICES,
+} from './tts.js';
 
 export const api = express.Router();
+
+// 数学口算单独放在一个路由模块里，避免 routes.js 继续变大
+api.use('/math', mathApi);
 
 const STATUS_LABEL = {
     new: '未学习',
@@ -31,7 +46,8 @@ const STATUS_LABEL = {
 function wrap(handler) {
     return (req, res, next) => {
         try {
-            handler(req, res, next);
+            const result = handler(req, res, next);
+            if (result && typeof result.then === 'function') result.catch(next);
         } catch (error) {
             next(error);
         }
@@ -104,12 +120,38 @@ api.get(
 
 api.patch(
     '/settings',
-    wrap((req, res) => {
+    wrap(async (req, res) => {
         const body = req.body || {};
         const patch = {};
-        if (body.dailyTotal !== undefined) patch.dailyTotal = clamp(body.dailyTotal, 1, 100);
-        if (body.newPerDay !== undefined) patch.newPerDay = clamp(body.newPerDay, 0, 50);
-        if (body.maxNew !== undefined) patch.maxNew = clamp(body.maxNew, 0, 50);
+        const PLAN_LIMITS = {
+            zhReviewPerDay: [0, 100],
+            zhNewPerDay: [0, 50],
+            zhMaxNew: [0, 50],
+            enReviewPerDay: [0, 100],
+            enNewPerDay: [0, 50],
+            enMaxNew: [0, 50],
+        };
+        for (const [key, [min, max]] of Object.entries(PLAN_LIMITS)) {
+            if (body[key] !== undefined) patch[key] = clamp(body[key], min, max);
+        }
+        const MATH_LIMITS = {
+            mathGrade: [1, 6],
+            mathDailyCount: [10, 30],
+        };
+        for (const [key, [min, max]] of Object.entries(MATH_LIMITS)) {
+            if (body[key] !== undefined) patch[key] = clamp(body[key], min, max);
+        }
+        if (body.ttsEngine !== undefined) {
+            patch.ttsEngine = body.ttsEngine === 'browser' ? 'browser' : 'edge';
+        }
+        if (body.edgeZhVoice !== undefined) {
+            patch.edgeZhVoice = isKnownTtsVoice(body.edgeZhVoice) ? body.edgeZhVoice : defaultTtsVoice('zh');
+        }
+        if (body.edgeEnVoice !== undefined) {
+            patch.edgeEnVoice = isKnownTtsVoice(body.edgeEnVoice) ? body.edgeEnVoice : defaultTtsVoice('en');
+        }
+        if (body.ttsCacheDays !== undefined) patch.ttsCacheDays = clamp(body.ttsCacheDays, 1, 3650);
+        if (body.ttsCacheMaxMb !== undefined) patch.ttsCacheMaxMb = clamp(body.ttsCacheMaxMb, 50, 10240);
         if (body.order !== undefined) {
             patch.order = ['mixed', 'reviews-first', 'new-first'].includes(body.order) ? body.order : 'mixed';
         }
@@ -121,9 +163,20 @@ api.patch(
         if (body.theme !== undefined) patch.theme = ['paper', 'night', 'mint'].includes(body.theme) ? body.theme : 'paper';
         if (body.lang !== undefined) patch.lang = body.lang === 'en' ? 'en' : 'zh';
         if (body.showMeaning !== undefined) patch.showMeaning = !!body.showMeaning;
+        const ttsCacheChanged =
+            patch.ttsCacheDays !== undefined || patch.ttsCacheMaxMb !== undefined || patch.ttsEngine !== undefined;
         const settings = saveSettings(patch);
-        // 改小每日总词量后，今天的进行中会话立即收紧，不用等下次打开页面
-        if (patch.dailyTotal !== undefined) {
+        // 改小缓存天数或容量后，立即按新规则清理一次
+        if (ttsCacheChanged) {
+            try {
+                await cleanupTts({ days: settings.ttsCacheDays, maxMb: settings.ttsCacheMaxMb });
+            } catch (error) {
+                console.error('[MemoryToMe] 清理语音缓存失败：', error.message);
+            }
+        }
+        // 改动任意一种语言的每日计划后，今天的进行中会话立即收紧
+        const planChanged = Object.keys(PLAN_LIMITS).some((key) => patch[key] !== undefined);
+        if (planChanged) {
             const today = todayStr();
             for (const lang of ['zh', 'en']) {
                 const active = findActiveSession(lang, today);
@@ -131,6 +184,63 @@ api.patch(
             }
         }
         res.json(settings);
+    }),
+);
+
+/* -------------------------------- 朗读语音 -------------------------------- */
+
+api.get(
+    '/tts/info',
+    wrap(async (req, res) => {
+        const settings = getSettings();
+        const stats = await ttsStats();
+        res.json({
+            engine: settings.ttsEngine,
+            days: settings.ttsCacheDays,
+            maxMb: settings.ttsCacheMaxMb,
+            zhVoice: settings.edgeZhVoice,
+            enVoice: settings.edgeEnVoice,
+            voices: TTS_VOICES,
+            ...stats,
+        });
+    }),
+);
+
+api.get(
+    '/tts/audio',
+    wrap(async (req, res) => {
+        const text = normalizeText(req.query.text || '');
+        if (!text) return fail(res, 400, '缺少要朗读的文字');
+        if (text.length > 200) return fail(res, 400, '文字太长，无法朗读');
+        const lang = req.query.lang === 'en' ? 'en' : 'zh';
+        const settings = getSettings();
+        const fallbackVoice = lang === 'en' ? settings.edgeEnVoice : settings.edgeZhVoice;
+        const voice = isKnownTtsVoice(req.query.v) ? String(req.query.v) : fallbackVoice;
+        const rate = Number(req.query.r) || settings.speechRate;
+        let result;
+        try {
+            result = await synthesize({
+                text,
+                lang,
+                voice,
+                rate,
+            });
+        } catch (error) {
+            console.error('[MemoryToMe] Edge TTS 生成失败：', error.message);
+            return res.status(503).json({ error: '在线语音暂时不可用' });
+        }
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+        res.sendFile(result.file, (error) => {
+            if (error && !res.headersSent) res.status(404).end();
+        });
+    }),
+);
+
+api.post(
+    '/tts/cache/clear',
+    wrap(async (req, res) => {
+        const result = await clearTts();
+        res.json({ ...result, ...(await ttsStats()) });
     }),
 );
 
@@ -265,17 +375,24 @@ api.get(
             guard += 1;
         }
 
-        const charWrong = new Map();
+        // 按“字”汇总，同一次听写里同一个字只算一次。
+        // 例如“来来往往”的“往”出现了两次，也只记 1 次错。
+        const textChars = Array.from(word.text);
+        const charStats = new Map();
+        const seenChar = new Set();
         for (const event of events) {
-            for (const index of safeJson(event.chars_wrong, [])) {
-                charWrong.set(index, (charWrong.get(index) || 0) + 1);
+            const sessionKey = event.session_id || `review-${event.id}`;
+            for (const index of new Set(safeJson(event.chars_wrong, []))) {
+                const char = textChars[index];
+                if (!char) continue;
+                if (!charStats.has(char)) charStats.set(char, { char, index, wrong: 0 });
+                const key = `${sessionKey}\u0000${char}`;
+                if (seenChar.has(key)) continue;
+                seenChar.add(key);
+                charStats.get(char).wrong += 1;
             }
         }
-        const chars = Array.from(word.text).map((char, index) => ({
-            char,
-            index,
-            wrong: charWrong.get(index) || 0,
-        }));
+        const chars = [...charStats.values()].sort((a, b) => a.index - b.index);
 
         res.json({
             ...withMeta(word),
@@ -302,21 +419,28 @@ api.get(
 /**
  * 汇总全库标红字。只统计 chars_wrong 里有明确字序号的记录；
  * 整词标红在提交时会展开成所有字，所以也会统计进来。
+ *
+ * 统计口径是“出错的听写次数”：同一次听写里，同一个字不管在词里
+ * 出现几次、或者同时出现在几个词里，都只算 1 次。
  */
 function collectWrongChars(filter = {}) {
     const rows = db
         .prepare(
-            `SELECT r.word_id, r.date, r.chars_wrong, w.text, w.pinyin
+            `SELECT r.id, r.session_id, r.word_id, r.date, r.chars_wrong, w.text, w.pinyin
              FROM reviews r JOIN words w ON w.id = r.word_id
              WHERE w.lang = 'zh'
-             ORDER BY r.date DESC`,
+             ORDER BY r.date DESC, r.id DESC`,
         )
         .all();
     const map = new Map();
+    const seenChar = new Set();
+    const seenWord = new Set();
     for (const row of rows) {
         const textChars = Array.from(row.text);
         const syllables = row.pinyin ? splitPinyin(row.pinyin) : null;
-        for (const index of safeJson(row.chars_wrong, [])) {
+        // 旧记录可能没有 session_id，就退化为按单条 review 去重
+        const sessionKey = row.session_id || `review-${row.id}`;
+        for (const index of new Set(safeJson(row.chars_wrong, []))) {
             const char = textChars[index];
             if (!char) continue;
             if (filter.char && char !== filter.char) continue;
@@ -325,14 +449,25 @@ function collectWrongChars(filter = {}) {
                 entry = { char, pinyin: '', count: 0, lastDate: row.date, words: new Map() };
                 map.set(char, entry);
             }
-            entry.count += 1;
             if (row.date > entry.lastDate) entry.lastDate = row.date;
+
+            const charKey = `${sessionKey}\u0000${char}`;
+            if (!seenChar.has(charKey)) {
+                seenChar.add(charKey);
+                entry.count += 1;
+            }
+
             let word = entry.words.get(row.word_id);
             if (!word) {
                 word = { id: row.word_id, text: row.text, pinyin: row.pinyin || '', count: 0 };
                 entry.words.set(row.word_id, word);
             }
-            word.count += 1;
+            const wordKey = `${sessionKey}\u0000${row.word_id}`;
+            if (!seenWord.has(wordKey)) {
+                seenWord.add(wordKey);
+                word.count += 1;
+            }
+
             if (!entry.pinyin && syllables && syllables.length === textChars.length) {
                 entry.pinyin = syllables[index] || '';
             }
@@ -808,7 +943,7 @@ function sessionItems(sessionId) {
     const rows = db
         .prepare(
             `SELECT si.position, si.kind, si.result AS item_result, si.chars_wrong AS item_chars_wrong,
-                    si.answered_at, w.*
+                    si.answered_at, si.elapsed_ms AS item_elapsed_ms, w.*
              FROM session_items si JOIN words w ON w.id = si.word_id
              WHERE si.session_id = ? ORDER BY si.position`,
         )
@@ -820,12 +955,17 @@ function sessionItems(sessionId) {
         result: row.item_result,
         charsWrong: safeJson(row.item_chars_wrong, []),
         answeredAt: row.answered_at,
+        elapsedMs: row.item_elapsed_ms || 0,
         word: withMeta(wordFromRow(row)),
     }));
 }
 
 function sessionPayload(row) {
     if (!row) return null;
+    const items = sessionItems(row.id);
+    const answered = items.filter((item) => item.result).length;
+    const elapsedMs = row.elapsed_ms || 0;
+    const config = safeJson(row.config, {});
     return {
         id: row.id,
         date: row.date,
@@ -839,8 +979,12 @@ function sessionPayload(row) {
         newCount: row.new_count,
         reviewCount: row.review_count,
         errorCount: row.error_count,
-        config: safeJson(row.config, {}),
-        items: sessionItems(row.id),
+        elapsedMs,
+        averageMs: answered ? Math.round(elapsedMs / answered) : 0,
+        config,
+        // 额外练习不发积分，避免结果页看起来像额外练习也加了分
+        points: row.status === 'done' && !config.extra ? getSubjectPoints(row.lang, row.date) : null,
+        items,
     };
 }
 
@@ -891,7 +1035,7 @@ function trimSessionToDailyTotal(session, settings) {
     const config = safeJson(session.config, {});
     if (config.extra) return session;
 
-    const target = clamp(settings.dailyTotal ?? 20, 1, 100);
+    const target = planSettings(settings, session.lang).dailyTotal;
     const rows = db
         .prepare('SELECT * FROM session_items WHERE session_id = ? ORDER BY position')
         .all(session.id);
@@ -914,11 +1058,20 @@ function trimSessionToDailyTotal(session, settings) {
     try {
         db.prepare('DELETE FROM session_items WHERE session_id = ?').run(session.id);
         const stmt = db.prepare(
-            `INSERT INTO session_items (session_id, word_id, position, kind, result, chars_wrong, answered_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO session_items (session_id, word_id, position, kind, result, chars_wrong, answered_at, elapsed_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         kept.forEach((row, index) => {
-            stmt.run(session.id, row.word_id, index, row.kind, row.result, row.chars_wrong, row.answered_at);
+            stmt.run(
+                session.id,
+                row.word_id,
+                index,
+                row.kind,
+                row.result,
+                row.chars_wrong,
+                row.answered_at,
+                row.elapsed_ms || 0,
+            );
         });
         const counts = { new: 0, review: 0, error: 0 };
         for (const row of kept) counts[row.kind] = (counts[row.kind] || 0) + 1;
@@ -961,6 +1114,7 @@ function mergeIntoSession(sessionId, words) {
             result: row.result,
             charsWrong: row.chars_wrong,
             answeredAt: row.answered_at,
+            elapsedMs: row.elapsed_ms || 0,
         }));
 
     let at = entries.findIndex((entry) => !entry.result);
@@ -975,6 +1129,7 @@ function mergeIntoSession(sessionId, words) {
             result: null,
             charsWrong: '[]',
             answeredAt: null,
+            elapsedMs: byWord.get(word.id)?.elapsed_ms || 0,
         })),
     );
 
@@ -982,11 +1137,20 @@ function mergeIntoSession(sessionId, words) {
     try {
         db.prepare('DELETE FROM session_items WHERE session_id = ?').run(sessionId);
         const stmt = db.prepare(
-            `INSERT INTO session_items (session_id, word_id, position, kind, result, chars_wrong, answered_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO session_items (session_id, word_id, position, kind, result, chars_wrong, answered_at, elapsed_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         entries.forEach((entry, index) =>
-            stmt.run(sessionId, entry.wordId, index, entry.kind, entry.result, entry.charsWrong, entry.answeredAt),
+            stmt.run(
+                sessionId,
+                entry.wordId,
+                index,
+                entry.kind,
+                entry.result,
+                entry.charsWrong,
+                entry.answeredAt,
+                entry.elapsedMs || 0,
+            ),
         );
         db.exec('COMMIT');
     } catch (error) {
@@ -1047,7 +1211,7 @@ api.get(
                  ORDER BY s.finished_at DESC LIMIT 1`,
             )
             .get(today, lang);
-        const plan = buildPlan(allWords(lang), settings, today);
+        const plan = buildPlan(allWords(lang), planSettings(settings, lang), today);
         const totalWords = db.prepare('SELECT COUNT(*) AS n FROM words WHERE archived = 0 AND lang = ?').get(lang).n;
         res.json({
             lang,
@@ -1070,7 +1234,7 @@ api.post(
         const existing = findActiveSession(lang, today);
         if (existing) return res.json(sessionPayload(trimSessionToDailyTotal(existing, settings)));
 
-        const plan = buildPlan(allWords(lang), settings, today);
+        const plan = buildPlan(allWords(lang), planSettings(settings, lang), today);
         if (!plan.items.length) return fail(res, 400, plan.message || '今天没有可听写的词');
 
         const row = createSession({ lang, date: today, plan, settings });
@@ -1112,7 +1276,7 @@ api.get(
  * 记录一个词的作答结果：更新记忆曲线、写复习记录、回填会话条目。
  * 语文听写整组提交、英语认词逐词提交都走这里。
  */
-function applyItemResult(row, item, result, charsWrong = []) {
+function applyItemResult(row, item, result, charsWrong = [], elapsedMs = 0) {
     const today = row.date || todayStr();
     const scheduled = scheduleWord(item.word, result, today);
     db.prepare(
@@ -1140,10 +1304,14 @@ function applyItemResult(row, item, result, charsWrong = []) {
         intervalBefore: scheduled.intervalBefore,
         intervalAfter: scheduled.intervalDays,
     });
-    db.prepare('UPDATE session_items SET result = ?, chars_wrong = ?, answered_at = ? WHERE session_id = ? AND position = ?').run(
+    db.prepare(
+        `UPDATE session_items SET result = ?, chars_wrong = ?, answered_at = ?, elapsed_ms = elapsed_ms + ?
+         WHERE session_id = ? AND position = ?`,
+    ).run(
         result,
         JSON.stringify(charsWrong),
         new Date().toISOString(),
+        Math.max(0, Math.round(elapsedMs)),
         row.id,
         item.position,
     );
@@ -1183,6 +1351,8 @@ api.post(
 
         const submitted = Array.isArray(req.body?.items) ? req.body.items : [];
         const byWord = new Map(submitted.map((item) => [Number(item.wordId), item]));
+        // 批改页停留的时间单独累加；听写时的用时由 /time 或逐词作答累计
+        const gradingMs = clamp(Math.round(Number(req.body?.elapsedMs) || 0), 0, 1800000);
         const items = sessionItems(row.id);
         if (!items.length) return fail(res, 400, '这次听写没有词');
 
@@ -1208,11 +1378,14 @@ api.post(
             // 还有没批改的词时保持进行中，下次可以接着听、接着批
             const progress = sessionProgress(row.id);
             const done = progress.pending === 0;
-            db.prepare('UPDATE sessions SET status = ?, finished_at = ?, correct = ?, wrong = ? WHERE id = ?').run(
+            db.prepare(
+                'UPDATE sessions SET status = ?, finished_at = ?, correct = ?, wrong = ?, elapsed_ms = elapsed_ms + ? WHERE id = ?',
+            ).run(
                 done ? 'done' : 'active',
                 done ? new Date().toISOString() : null,
                 progress.correct,
                 progress.wrong,
+                gradingMs,
                 row.id,
             );
             db.exec('COMMIT');
@@ -1222,6 +1395,11 @@ api.post(
         }
 
         const progress = sessionProgress(row.id);
+        const updated = sessionRow(row.id);
+        // 只有正常任务全部批改完才发积分，额外练习不计入
+        if (updated.status === 'done' && !safeJson(updated.config, {}).extra) {
+            refreshDailyPoints(updated.date, updated.lang);
+        }
         res.json({
             ...sessionPayload(sessionRow(row.id)),
             results,
@@ -1251,17 +1429,21 @@ api.post(
         }
 
         const result = req.body?.result === 'wrong' ? 'wrong' : 'correct';
+        const answerMs = clamp(Math.round(Number(req.body?.elapsedMs) || 0), 0, 1800000);
         let progress = sessionProgress(row.id);
         db.exec('BEGIN');
         try {
-            applyItemResult(row, item, result, []);
+            applyItemResult(row, item, result, [], answerMs);
             progress = sessionProgress(row.id);
             const done = progress.pending === 0;
-            db.prepare('UPDATE sessions SET correct = ?, wrong = ?, status = ?, finished_at = ? WHERE id = ?').run(
+            db.prepare(
+                'UPDATE sessions SET correct = ?, wrong = ?, status = ?, finished_at = ?, elapsed_ms = elapsed_ms + ? WHERE id = ?',
+            ).run(
                 progress.correct,
                 progress.wrong,
                 done ? 'done' : 'active',
                 done ? new Date().toISOString() : null,
+                answerMs,
                 row.id,
             );
             db.exec('COMMIT');
@@ -1270,7 +1452,44 @@ api.post(
             throw error;
         }
 
-        res.json({ ...sessionPayload(sessionRow(row.id)), remaining: sessionProgress(row.id).pending });
+        const updated = sessionRow(row.id);
+        // 全部答完才发积分，额外练习不计入
+        if (updated.status === 'done' && !safeJson(updated.config, {}).extra) {
+            refreshDailyPoints(updated.date, updated.lang);
+        }
+        res.json({ ...sessionPayload(updated), remaining: sessionProgress(row.id).pending });
+    }),
+);
+
+/**
+ * 累加学习用时：听写页每翻一个词、批改页离开时上报。
+ * 只统计还在进行中的会话，单次上报最多 30 分钟，避免挂机把时间算得离谱。
+ */
+api.post(
+    '/sessions/:id/time',
+    wrap((req, res) => {
+        const row = sessionRow(req.params.id);
+        if (!row) return fail(res, 404, '没有找到这次听写');
+        if (row.status !== 'active') return res.json({ ok: true, ignored: true, elapsedMs: row.elapsed_ms || 0 });
+
+        const elapsedMs = clamp(Math.round(Number(req.body?.elapsedMs) || 0), 0, 1800000);
+        if (!elapsedMs) return res.json({ ok: true, elapsedMs: row.elapsed_ms || 0 });
+        const position = req.body?.position == null ? null : Number(req.body.position);
+
+        db.exec('BEGIN');
+        try {
+            if (Number.isInteger(position)) {
+                db.prepare(
+                    'UPDATE session_items SET elapsed_ms = elapsed_ms + ? WHERE session_id = ? AND position = ?',
+                ).run(elapsedMs, row.id, position);
+            }
+            db.prepare('UPDATE sessions SET elapsed_ms = elapsed_ms + ? WHERE id = ?').run(elapsedMs, row.id);
+            db.exec('COMMIT');
+        } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+        res.json({ ok: true, elapsedMs: sessionRow(row.id).elapsed_ms || 0 });
     }),
 );
 
@@ -1461,6 +1680,67 @@ api.get(
 );
 
 api.get(
+    '/stats/time',
+    wrap((req, res) => {
+        const days = clamp(req.query.days || 14, 1, 90);
+        const end = todayStr();
+        const start = addDays(end, -days + 1);
+        const rows = db
+            .prepare(
+                `SELECT date, lang, SUM(elapsed_ms) AS ms
+                 FROM sessions WHERE date >= ? GROUP BY date, lang`,
+            )
+            .all(start);
+        const mathRows = db
+            .prepare(
+                `SELECT date, SUM(elapsed_ms) AS ms
+                 FROM math_sessions WHERE date >= ? GROUP BY date`,
+            )
+            .all(start);
+
+        const map = new Map();
+        for (let i = 0; i < days; i += 1) {
+            const date = addDays(start, i);
+            map.set(date, { date, zhMs: 0, enMs: 0, mathMs: 0 });
+        }
+        for (const row of rows) {
+            const entry = map.get(row.date);
+            if (!entry) continue;
+            if (row.lang === 'en') entry.enMs += row.ms || 0;
+            else entry.zhMs += row.ms || 0;
+        }
+        for (const row of mathRows) {
+            const entry = map.get(row.date);
+            if (entry) entry.mathMs += row.ms || 0;
+        }
+
+        const list = [...map.values()].map((entry) => ({
+            ...entry,
+            totalMs: entry.zhMs + entry.enMs + entry.mathMs,
+        }));
+        const totals = list.reduce(
+            (sum, entry) => ({
+                zhMs: sum.zhMs + entry.zhMs,
+                enMs: sum.enMs + entry.enMs,
+                mathMs: sum.mathMs + entry.mathMs,
+                totalMs: sum.totalMs + entry.totalMs,
+            }),
+            { zhMs: 0, enMs: 0, mathMs: 0, totalMs: 0 },
+        );
+        res.json({ start, end, days: list, totals });
+    }),
+);
+
+/* -------------------------------- 学习积分 ------------------------------- */
+
+api.get(
+    '/points/summary',
+    wrap((req, res) => {
+        res.json(pointsSummary(req.query.days || 14));
+    }),
+);
+
+api.get(
     '/stats/difficult',
     wrap((req, res) => {
         const limit = clamp(req.query.limit || 10, 1, 50);
@@ -1510,6 +1790,9 @@ api.get(
             reviews: db.prepare('SELECT * FROM reviews ORDER BY id').all(),
             sessions: db.prepare('SELECT * FROM sessions ORDER BY created_at').all(),
             sessionItems: db.prepare('SELECT * FROM session_items ORDER BY session_id, position').all(),
+            mathSessions: db.prepare('SELECT * FROM math_sessions ORDER BY started_at').all(),
+            mathItems: db.prepare('SELECT * FROM math_items ORDER BY session_id, position').all(),
+            subjectPoints: db.prepare('SELECT * FROM subject_points ORDER BY date, subject').all(),
         };
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="memorytome-backup-${todayStr()}.json"`);
@@ -1557,6 +1840,9 @@ api.post(
             db.prepare('DELETE FROM reviews').run();
             db.prepare('DELETE FROM session_items').run();
             db.prepare('DELETE FROM sessions').run();
+            db.prepare('DELETE FROM math_items').run();
+            db.prepare('DELETE FROM math_sessions').run();
+            db.prepare('DELETE FROM subject_points').run();
             if (keepWords) {
                 db.prepare(
                     `UPDATE words SET status = 'new', stage = 0, interval_days = 0, ease = 2.5, due_date = NULL,

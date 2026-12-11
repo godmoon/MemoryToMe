@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { openCharPractice, openCharSheet } from '../char-sheet.js';
-import { escapeHtml, fmtDateCN, speak, toast } from '../utils.js';
+import { escapeHtml, fmtDateCN, speakFor, toast } from '../utils.js';
 
 const SORTS = [
     ['count', '错得最多'],
@@ -70,7 +70,7 @@ export async function render(root, ctx) {
                 <div>
                     <div class="eyebrow">易错字本</div>
                     <h1 class="page-title">哪些字总写错</h1>
-                    <p class="page-sub">标红过的字会按错误次数排队。点“单独练”可以听、写，也能看到它出现在哪些词里。</p>
+                    <p class="page-sub">标红过的字会按出错的听写次数排队，同一次听写里同一个字只算一次。点“单独练”可以听、写，也能看到它出现在哪些词里。</p>
                 </div>
                 <div class="row wrap">
                     <a class="btn btn-sm" href="#/words?status=wrong">易错词</a>
@@ -159,7 +159,7 @@ export async function render(root, ctx) {
     listNode.addEventListener('click', (event) => {
         const speakButton = event.target.closest('[data-speak-char]');
         if (speakButton) {
-            speak(speakButton.dataset.speakChar, 'zh', settings.speechRate, settings.voiceURI);
+            speakFor(speakButton.dataset.speakChar, 'zh', settings);
             return;
         }
         const practiceButton = event.target.closest('[data-practice-char]');

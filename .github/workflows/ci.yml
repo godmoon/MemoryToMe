@@ -23,3 +23,6 @@ jobs:
 
       - name: 语法检查
         run: npm run check
+
+      - name: 数学出题检查
+        run: npm run check:math

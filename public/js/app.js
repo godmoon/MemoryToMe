@@ -3,6 +3,7 @@ import { applyTheme, cycleTheme, updateStreakUI } from './theme.js';
 import { loadVoices } from './utils.js';
 import * as todayView from './views/today.js';
 import * as englishView from './views/english.js';
+import * as mathView from './views/math.js';
 import * as wordsView from './views/words.js';
 import * as charsView from './views/chars.js';
 import * as importView from './views/import.js';
@@ -65,6 +66,10 @@ async function renderRoute() {
             case 'english':
                 if (route.id) await englishView.renderSession(app, ctx, route.id);
                 else await englishView.render(app, ctx);
+                break;
+            case 'math':
+                if (route.id) await mathView.renderSession(app, ctx, route.id);
+                else await mathView.render(app, ctx);
                 break;
             case 'words':
                 if (route.id) await wordsView.renderDetail(app, ctx, route.id);

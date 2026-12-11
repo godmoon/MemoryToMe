@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { api } from './routes.js';
-import { db } from './db.js';
+import { db, getSettings } from './db.js';
+import { cleanupTts } from './tts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, '../public');
@@ -65,7 +66,25 @@ const server = app.listen(PORT, HOST, () => {
     console.log('');
     console.log('  按 Ctrl+C 停止服务');
     console.log('');
+
+    startTtsJanitor();
 });
+
+// 启动后清一次语音缓存，之后每 6 小时按时间和容量再清一次
+function cleanupTtsNow() {
+    const settings = getSettings();
+    return cleanupTts({ days: settings.ttsCacheDays, maxMb: settings.ttsCacheMaxMb });
+}
+
+function startTtsJanitor() {
+    setTimeout(() => {
+        cleanupTtsNow().catch((error) => console.error('[MemoryToMe] 清理语音缓存失败：', error.message));
+    }, 5000).unref();
+    const timer = setInterval(() => {
+        cleanupTtsNow().catch((error) => console.error('[MemoryToMe] 清理语音缓存失败：', error.message));
+    }, 6 * 60 * 60 * 1000);
+    timer.unref();
+}
 
 function shutdown() {
     server.close(() => {

@@ -1,6 +1,15 @@
+import { api } from '../api.js';
 import { saveSettings, store } from '../store.js';
 import { applyTheme } from '../theme.js';
-import { escapeHtml, getVoices, loadVoices, speak, toast } from '../utils.js';
+import {
+    confirmDialog,
+    escapeHtml,
+    getVoices,
+    isNaturalVoice,
+    loadVoices,
+    speakFor,
+    toast,
+} from '../utils.js';
 
 const ORDER_LABEL = {
     mixed: '混合穿插（推荐）',
@@ -25,25 +34,129 @@ function switchRow(id, title, desc, checked) {
         </div>`;
 }
 
+function planCard(lang, title, desc, settings) {
+    const review = settings[`${lang}ReviewPerDay`] ?? 15;
+    const fresh = settings[`${lang}NewPerDay`] ?? 5;
+    const max = settings[`${lang}MaxNew`] ?? 10;
+    return `
+        <div class="card card-pad">
+            <div class="section-head" style="margin-bottom:4px">
+                <div><h2>${title}</h2><p>${desc}</p></div>
+                <span class="badge ${lang === 'en' ? 'badge-blue' : 'badge-jade'}">${lang === 'en' ? 'EN' : '语文'}</span>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-text"><strong>每天复习</strong><span>每天最多安排多少个复习词（0–100）。</span></div>
+                <input class="number-input" id="${lang}ReviewPerDay" type="number" min="0" max="100" value="${review}">
+            </div>
+            <div class="setting-row">
+                <div class="setting-text"><strong>每天新词</strong><span>每天最多第一次听写几个词（0–50）。</span></div>
+                <input class="number-input" id="${lang}NewPerDay" type="number" min="0" max="50" value="${fresh}">
+            </div>
+            <div class="setting-row" style="border-bottom:0">
+                <div class="setting-text"><strong>新词上限</strong><span>即使复习词少，新词也不会超过这个数（0–50）。</span></div>
+                <input class="number-input" id="${lang}MaxNew" type="number" min="0" max="50" value="${max}">
+            </div>
+
+            <p class="small muted" style="margin:4px 0 0">每天总词量 = 复习数量 + 新词数量，最多 100 个。</p>
+        </div>`;
+}
+
+function mathCard(settings) {
+    const grade = Number(settings.mathGrade) || 3;
+    const count = Number(settings.mathDailyCount) || 30;
+    const streak = Math.min(20, count);
+    return `
+        <div class="card card-pad math-settings-card">
+            <div class="section-head" style="margin-bottom:4px">
+                <div><h2>数学每日任务</h2><p>选好年级和每天题数，连对要求和上限会自动算好。</p></div>
+                <span class="badge badge-amber">数学</span>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-text"><strong>年级</strong><span>题目按这个年级的计算范围出，不会超纲。</span></div>
+                <select class="select" id="mathGrade" style="width:auto;min-width:130px">
+                    ${['一年级', '二年级', '三年级', '四年级', '五年级', '六年级']
+                        .map(
+                            (name, index) =>
+                                `<option value="${index + 1}" ${grade === index + 1 ? 'selected' : ''}>${name}</option>`,
+                        )
+                        .join('')}
+                </select>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-text"><strong>每天题数</strong><span>每天要做对多少道（10–30 道）。</span></div>
+                <input class="number-input" id="mathDailyCount" type="number" min="10" max="30" value="${count}">
+            </div>
+
+            <div class="setting-row" style="border-bottom:0">
+                <div class="setting-text">
+                    <strong>自动规则</strong>
+                    <span id="math-rule-preview">做对 ${count} 道 · 最后连对 ${streak} 道 · 最多做 ${count * 3} 道</span>
+                </div>
+                <a class="btn btn-sm" href="#/math">打开今日任务</a>
+            </div>
+
+            <p class="small muted" style="margin:6px 0 0">
+                错一题连对会重新数；做满上限就结束，今天不把剩下的带到明天。
+                正在进行的任务会保持开始时的年级和题数，改动从下一组任务生效。
+            </p>
+        </div>`;
+}
+
 function voiceOptions(lang, selected) {
     const voices = getVoices(lang);
     if (!voices.length) {
         return '<option value="">浏览器默认声音</option>';
     }
+    const best = voices[0];
     return `
-        <option value="">自动选择</option>
+        <option value="">自动选择${best ? `（${escapeHtml(best.name)}）` : ''}</option>
         ${voices
-            .map(
-                (voice) =>
-                    `<option value="${escapeHtml(voice.voiceURI)}" ${voice.voiceURI === selected ? 'selected' : ''}>${escapeHtml(
-                        `${voice.name}（${voice.lang}）`,
-                    )}</option>`,
-            )
+            .map((voice) => {
+                const recommended = voice === best && isNaturalVoice(voice) ? ' · 推荐' : '';
+                return `<option value="${escapeHtml(voice.voiceURI)}" ${voice.voiceURI === selected ? 'selected' : ''}>${escapeHtml(
+                    `${voice.name}（${voice.lang}）${recommended}`,
+                )}</option>`;
+            })
             .join('')}`;
+}
+
+function fmtBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+    if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+    return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function edgeVoiceOptions(lang, selected, info) {
+    const list = (info?.voices || []).filter((voice) => voice.lang === lang);
+    if (!list.length) return '<option value="">使用默认音色</option>';
+    return list
+        .map(
+            (voice) =>
+                `<option value="${escapeHtml(voice.id)}" ${voice.id === selected ? 'selected' : ''}>${escapeHtml(
+                    `${voice.name} · ${voice.gender} · ${voice.note}`,
+                )}${voice.recommended ? '（推荐）' : ''}</option>`,
+        )
+        .join('');
+}
+
+function cacheInfoText(info) {
+    if (!info) return '暂时读取不到缓存信息';
+    return `${info.files} 个文件 · ${fmtBytes(info.bytes)} / 上限 ${info.maxMb} MB`;
 }
 
 export async function render(root, ctx) {
     const settings = { ...store.settings };
+    let ttsInfo = null;
+    try {
+        ttsInfo = await api.get('/api/tts/info');
+    } catch {
+        ttsInfo = null;
+    }
 
     root.innerHTML = `
         <div class="fade-up">
@@ -56,25 +169,16 @@ export async function render(root, ctx) {
             </div>
 
             <div class="settings-grid">
+                ${planCard('zh', '语文每日计划', '每天听写多少复习词、加入多少新词，单独设置。', settings)}
+                ${planCard('en', '英语每日计划', '认单词的节奏和语文分开，互不影响。', settings)}
+                ${mathCard(settings)}
+
                 <div class="card card-pad">
                     <div class="section-head" style="margin-bottom:4px">
-                        <div><h2>每日计划</h2><p>太少记不牢，太多容易累，20 个左右刚刚好。</p></div>
+                        <div><h2>排列方式</h2><p>语文和英语共用，新词和复习词怎么穿插。</p></div>
                     </div>
-
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>每天总词量</strong><span>一次听写最多安排多少个词，包含新词和复习词（1–100）。</span></div>
-                        <input class="number-input" id="dailyTotal" type="number" min="1" max="100" value="${settings.dailyTotal}">
-                    </div>
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>每天新词</strong><span>每天最多加入几个第一次听写的词（0–50）。</span></div>
-                        <input class="number-input" id="newPerDay" type="number" min="0" max="50" value="${settings.newPerDay}">
-                    </div>
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>新词上限</strong><span>即使当天词量有富余，也不会超过这个数（0–50）。</span></div>
-                        <input class="number-input" id="maxNew" type="number" min="0" max="50" value="${settings.maxNew}">
-                    </div>
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>排列方式</strong><span>新词和复习词怎么穿插。</span></div>
+                    <div class="setting-row" style="border-bottom:0">
+                        <div class="setting-text"><strong>新旧词顺序</strong><span>混合穿插更轻松，也可以先复习或先学新词。</span></div>
                         <select class="select" id="order" style="width:auto;min-width:170px">
                             ${Object.entries(ORDER_LABEL)
                                 .map(([key, label]) => `<option value="${key}" ${settings.order === key ? 'selected' : ''}>${label}</option>`)
@@ -92,28 +196,76 @@ export async function render(root, ctx) {
                     ${switchRow('autoSpeak', '自动朗读', '进入每个词时自动读一遍。', settings.autoSpeak)}
 
                     <div class="setting-row">
+                        <div class="setting-text"><strong>朗读引擎</strong><span>在线语音由服务器生成，音质更自然；失败时自动改用浏览器语音。</span></div>
+                        <select class="select" id="ttsEngine" style="width:auto;min-width:190px">
+                            <option value="edge" ${settings.ttsEngine !== 'browser' ? 'selected' : ''}>在线自然语音（推荐）</option>
+                            <option value="browser" ${settings.ttsEngine === 'browser' ? 'selected' : ''}>浏览器自带语音</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-row">
                         <div class="setting-text"><strong>朗读速度</strong><span id="rate-label">${Number(settings.speechRate).toFixed(2)} 倍速</span></div>
                         <input class="range" id="speechRate" type="range" min="0.5" max="1.5" step="0.05" value="${settings.speechRate}">
                     </div>
 
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>中文语音</strong><span>语文听写时使用。</span></div>
-                        <select class="select" id="voiceURI" style="width:auto;max-width:230px">
-                            ${voiceOptions('zh', settings.voiceURI)}
-                        </select>
+                    <div id="edge-voice-block" ${settings.ttsEngine === 'browser' ? 'hidden' : ''}>
+                        <div class="setting-row">
+                            <div class="setting-text"><strong>在线中文音色</strong><span>语文听写使用。第一次生成需要联网，之后直接播放缓存。</span></div>
+                            <select class="select" id="edgeZhVoice" style="width:auto;max-width:280px">
+                                ${edgeVoiceOptions('zh', settings.edgeZhVoice, ttsInfo)}
+                            </select>
+                        </div>
+
+                        <div class="setting-row">
+                            <div class="setting-text"><strong>在线英文音色</strong><span>英语认词使用，可选美式或英式发音。</span></div>
+                            <select class="select" id="edgeEnVoice" style="width:auto;max-width:280px">
+                                ${edgeVoiceOptions('en', settings.edgeEnVoice, ttsInfo)}
+                            </select>
+                        </div>
                     </div>
 
-                    <div class="setting-row">
-                        <div class="setting-text"><strong>英文语音</strong><span>英语认词时使用。</span></div>
-                        <select class="select" id="enVoiceURI" style="width:auto;max-width:230px">
-                            ${voiceOptions('en', settings.enVoiceURI)}
-                        </select>
+                    <div id="browser-voice-block" ${settings.ttsEngine === 'browser' ? '' : 'hidden'}>
+                        <div class="setting-row">
+                            <div class="setting-text"><strong>浏览器中文音色</strong><span>使用浏览器朗读时，或在线语音不可用时使用。</span></div>
+                            <select class="select" id="voiceURI" style="width:auto;max-width:230px">
+                                ${voiceOptions('zh', settings.voiceURI)}
+                            </select>
+                        </div>
+
+                        <div class="setting-row">
+                            <div class="setting-text"><strong>浏览器英文音色</strong><span>英语认词的备用声音。</span></div>
+                            <select class="select" id="enVoiceURI" style="width:auto;max-width:230px">
+                                ${voiceOptions('en', settings.enVoiceURI)}
+                            </select>
+                        </div>
                     </div>
 
                     <div class="row wrap" style="margin-top:14px">
                         <button class="btn" id="test-voice" type="button">试听中文</button>
                         <button class="btn" id="test-en-voice" type="button">试听英文</button>
-                        <span class="small muted">不同设备的朗读声音会不一样，选一个孩子听着舒服的。</span>
+                        <span class="small muted">在线音色不同设备听到的效果一样；浏览器音色取决于设备里装的语音包。</span>
+                    </div>
+                </div>
+
+                <div class="card card-pad">
+                    <div class="section-head" style="margin-bottom:4px">
+                        <div><h2>语音缓存</h2><p>在线语音保存在服务器上；常用的句子下次直接播放，不用重新生成。</p></div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-text"><strong>保留天数</strong><span>超过这么多天没有被用到的语音会自动清理（1–3650 天）。</span></div>
+                        <input class="number-input" id="ttsCacheDays" type="number" min="1" max="3650" value="${settings.ttsCacheDays}">
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-text"><strong>磁盘上限</strong><span>缓存超过上限时，从最老的语音开始删（50–10240 MB）。</span></div>
+                        <div class="row" style="gap:6px;align-items:center">
+                            <input class="number-input" id="ttsCacheMaxMb" type="number" min="50" max="10240" value="${settings.ttsCacheMaxMb}">
+                            <span class="small muted">MB</span>
+                        </div>
+                    </div>
+                    <div class="setting-row" style="border-bottom:0">
+                        <div class="setting-text"><strong>当前占用</strong><span id="tts-cache-info">${cacheInfoText(ttsInfo)}</span></div>
+                        <button class="btn btn-sm" id="tts-clear" type="button">清空缓存</button>
                     </div>
                 </div>
 
@@ -146,7 +298,7 @@ export async function render(root, ctx) {
                         <h3>间隔复习</h3>
                         <p>基础复习节点为 1、2、4、7、15、30、60、120、180 天，再根据每个词的熟练度微调。答对就拉长间隔，答错就退回两级、第二天重来。</p>
                         <h3 style="margin-top:12px">每日分配</h3>
-                        <p>先安排今天到期的复习词，再补上 3 天内到期的易错词，然后从未来词里补齐，最后加入当天的新词。新词会均匀穿插在复习词之间，避免连续出现太多生词。</p>
+                        <p>每天按“复习数量 + 新词数量”安排，语文和英语分别设置。先安排今天到期的复习词，再补上 3 天内到期的易错词，然后从未来词里补齐，最后加入当天的新词。新词会均匀穿插在复习词之间，避免连续出现太多生词。</p>
                         <h3 style="margin-top:12px">参考资料</h3>
                         <p>
                             Ebbinghaus, H. (1885). <i>Über das Gedächtnis</i>.<br>
@@ -185,9 +337,33 @@ export async function render(root, ctx) {
         });
     }
 
-    numberField('dailyTotal', 'dailyTotal', 1, 100);
-    numberField('newPerDay', 'newPerDay', 0, 50);
-    numberField('maxNew', 'maxNew', 0, 50);
+    for (const lang of ['zh', 'en']) {
+        numberField(`${lang}ReviewPerDay`, `${lang}ReviewPerDay`, 0, 100);
+        numberField(`${lang}NewPerDay`, `${lang}NewPerDay`, 0, 50);
+        numberField(`${lang}MaxNew`, `${lang}MaxNew`, 0, 50);
+    }
+
+    root.querySelector('#mathGrade').addEventListener('change', (event) => {
+        save({ mathGrade: Number(event.target.value) });
+    });
+
+    const mathCount = root.querySelector('#mathDailyCount');
+    const mathPreview = root.querySelector('#math-rule-preview');
+    // 输入过程中只更新规则预览，失焦或按回车时再保存
+    function previewMathRule() {
+        const count = Math.min(30, Math.max(10, Math.round(Number(mathCount.value) || 30)));
+        mathPreview.textContent = `做对 ${count} 道 · 最后连对 ${Math.min(20, count)} 道 · 最多做 ${count * 3} 道`;
+        return count;
+    }
+    mathCount.addEventListener('input', previewMathRule);
+    mathCount.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') mathCount.blur();
+    });
+    mathCount.addEventListener('change', async () => {
+        const count = previewMathRule();
+        mathCount.value = String(count);
+        await save({ mathDailyCount: count });
+    });
 
     root.querySelector('#order').addEventListener('change', (event) => save({ order: event.target.value }));
 
@@ -201,15 +377,70 @@ export async function render(root, ctx) {
     });
     rate.addEventListener('change', () => save({ speechRate: Number(rate.value) }));
 
+    const engineSelect = root.querySelector('#ttsEngine');
+    function syncEngineBlocks() {
+        const edge = engineSelect.value !== 'browser';
+        root.querySelector('#edge-voice-block').hidden = !edge;
+        root.querySelector('#browser-voice-block').hidden = edge;
+    }
+    engineSelect.addEventListener('change', async () => {
+        syncEngineBlocks();
+        await save({ ttsEngine: engineSelect.value });
+    });
+    syncEngineBlocks();
+
+    root.querySelector('#edgeZhVoice').addEventListener('change', (event) => save({ edgeZhVoice: event.target.value }));
+    root.querySelector('#edgeEnVoice').addEventListener('change', (event) => save({ edgeEnVoice: event.target.value }));
     root.querySelector('#voiceURI').addEventListener('change', (event) => save({ voiceURI: event.target.value }));
     root.querySelector('#enVoiceURI').addEventListener('change', (event) => save({ enVoiceURI: event.target.value }));
 
+    async function refreshTtsInfo() {
+        try {
+            const info = await api.get('/api/tts/info');
+            const node = root.querySelector('#tts-cache-info');
+            if (node) node.textContent = cacheInfoText(info);
+            return info;
+        } catch {
+            return null;
+        }
+    }
+
+    function cacheField(id, key, min, max) {
+        const input = root.querySelector(`#${id}`);
+        input.addEventListener('change', async () => {
+            const value = Math.min(max, Math.max(min, Number(input.value) || min));
+            input.value = String(value);
+            const saved = await save({ [key]: value });
+            if (saved) await refreshTtsInfo();
+        });
+    }
+
+    cacheField('ttsCacheDays', 'ttsCacheDays', 1, 3650);
+    cacheField('ttsCacheMaxMb', 'ttsCacheMaxMb', 50, 10240);
+
+    root.querySelector('#tts-clear').addEventListener('click', async () => {
+        const ok = await confirmDialog({
+            title: '清空语音缓存？',
+            message: '已经生成的语音会被删除，下次朗读时重新生成。词库和听写记录不受影响。',
+            confirmText: '清空',
+            danger: true,
+        });
+        if (!ok) return;
+        try {
+            await api.post('/api/tts/cache/clear');
+            toast('已清空语音缓存', 'success');
+            await refreshTtsInfo();
+        } catch (error) {
+            toast(error.message, 'error');
+        }
+    });
+
     root.querySelector('#test-voice').addEventListener('click', () => {
-        speak('春天来了，柳树发芽了。', 'zh', store.settings.speechRate, store.settings.voiceURI);
+        speakFor('春天来了，柳树发芽了。', 'zh', store.settings);
     });
 
     root.querySelector('#test-en-voice').addEventListener('click', () => {
-        speak('Spring is coming. The trees are green.', 'en', store.settings.speechRate, store.settings.enVoiceURI);
+        speakFor('Spring is coming. The trees are green.', 'en', store.settings);
     });
 
     root.querySelector('#theme-picker').addEventListener('click', async (event) => {

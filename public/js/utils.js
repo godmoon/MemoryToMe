@@ -119,6 +119,61 @@ export function pct(value) {
     return `${Math.round(Number(value))}%`;
 }
 
+/** 把毫秒格式化成“几分几秒”，用于本次学习用时。 */
+export function fmtDuration(ms) {
+    const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (total < 60) return `${total} 秒`;
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    if (hours) return `${hours} 小时 ${minutes} 分`;
+    return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
+}
+
+/** 报表里的短用时：按分钟显示，避免表格太宽。 */
+export function fmtShortTime(ms) {
+    const value = Number(ms) || 0;
+    if (value <= 0) return '—';
+    const minutes = Math.round(value / 60000);
+    if (!minutes) return '<1 分';
+    if (minutes < 60) return `${minutes} 分`;
+    return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
+}
+
+/** 计时器样式：mm:ss，超过一小时显示 h:mm:ss。 */
+export function fmtClock(ms) {
+    const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    const mm = String(minutes).padStart(2, '0');
+    const ss = String(seconds).padStart(2, '0');
+    return hours ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/** 积分保留 1 位小数，整数不带 .0。 */
+export function fmtPoints(value) {
+    const n = Math.round((Number(value) || 0) * 10) / 10;
+    return Number.isInteger(n) ? `${n}` : n.toFixed(1);
+}
+
+/** 完成页的积分小卡片：连续加成 + 正确率积分。 */
+export function pointsEarnedHtml(points, { label = '今天', flat = false } = {}) {
+    if (!points) return '';
+    const subject = { zh: '语文', en: '英语', math: '数学' }[points.subject] || '';
+    return `
+        <div class="points-earned ${flat ? 'flat' : ''}">
+            <div class="points-earned-main">
+                <span>${label}${subject}积分</span>
+                <strong>+${fmtPoints(points.totalPoints)}</strong>
+            </div>
+            <div class="points-earned-parts">
+                <span class="points-part-item">连续第 <b>${points.streakDay}</b> 天 <em>+${fmtPoints(points.attendancePoints)}</em></span>
+                <span class="points-part-item">正确率 <b>${pct(points.accuracy)}</b> <em>+${fmtPoints(points.performancePoints)}</em></span>
+            </div>
+        </div>`;
+}
+
 export function debounce(fn, wait = 300) {
     let timer = null;
     const wrapped = (...args) => {
@@ -489,12 +544,146 @@ export function loadVoices() {
     });
 }
 
+// 自然语音的常见名字：Edge/Windows 的 Natural、在线 Neural、
+// 苹果和安卓的部分高质量音色，以及常见中文音色名。
+const NATURAL_VOICE =
+    /natural|neural|online|premium|enhanced|google|xiaoxiao|xiaoyi|yunxi|yunyang|yunjian|xiaobei|晓晓|晓伊|云希|云扬|云健|晓北|ting-?ting|婷婷|meijia|美佳|sinji|善怡/i;
+// eSpeak 等老式合成器听起来很机械，自动选择时尽量排到后面。
+const ROBOT_VOICE = /espeak|festival|pico|mbrola|robot|sam\b/i;
+
+export function isNaturalVoice(voice) {
+    if (!voice) return false;
+    return NATURAL_VOICE.test(`${voice.name || ''} ${voice.voiceURI || ''}`);
+}
+
+/** 给语音打分，让自然/神经语音排在前面；同分时优先对应地区。 */
+export function voiceScore(voice, lang = 'zh') {
+    if (!voice) return 0;
+    const name = `${voice.name || ''} ${voice.voiceURI || ''}`;
+    let score = 0;
+    if (NATURAL_VOICE.test(name)) score += 100;
+    if (ROBOT_VOICE.test(name)) score -= 200;
+
+    const tag = String(voice.lang || '').toLowerCase();
+    if (lang === 'en') {
+        if (tag.startsWith('en-us')) score += 30;
+        else if (tag.startsWith('en')) score += 20;
+    } else if (tag.startsWith('zh-cn') || tag.startsWith('zh_cn') || tag === 'zh') {
+        score += 30;
+    } else if (tag.startsWith('zh')) {
+        score += 10;
+    }
+    if (voice.default) score += 3;
+    return score;
+}
+
+export function sortVoices(list, lang = 'zh') {
+    return [...list].sort(
+        (a, b) => voiceScore(b, lang) - voiceScore(a, lang) || String(a.name || '').localeCompare(String(b.name || '')),
+    );
+}
+
 export function getVoices(lang) {
     const prefix = lang === 'en' ? 'en' : 'zh';
-    return voiceCache.filter((voice) => voice.lang && voice.lang.toLowerCase().startsWith(prefix));
+    return sortVoices(
+        voiceCache.filter((voice) => voice.lang && voice.lang.toLowerCase().startsWith(prefix)),
+        lang,
+    );
+}
+
+/** 优先用用户选的声音；没选或找不到时，自动挑分数最高的。 */
+export function pickVoice(lang = 'zh', voiceURI = '') {
+    const voices = getVoices(lang);
+    if (voiceURI) {
+        const chosen = voices.find((voice) => voice.voiceURI === voiceURI);
+        if (chosen) return chosen;
+    }
+    return voices[0] || null;
+}
+
+/* Edge 在线语音播放。浏览器自动播放策略可能会拦截，这不算“服务不可用”。 */
+let currentAudio = null;
+let currentAudioResolve = null;
+let edgeBlockedUntil = 0;
+const EDGE_RETRY_MS = 5 * 60 * 1000;
+
+function stopAudio() {
+    const resolve = currentAudioResolve;
+    currentAudioResolve = null;
+    const audio = currentAudio;
+    currentAudio = null;
+    if (resolve) resolve({ ok: false, canceled: true });
+    if (audio) {
+        try {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+        } catch {
+            /* ignore */
+        }
+    }
+}
+
+function playAudio(src) {
+    stopAudio();
+    return new Promise((resolve) => {
+        const audio = new Audio();
+        audio.preload = 'auto';
+        let settled = false;
+        const done = (result) => {
+            if (settled) return;
+            settled = true;
+            if (currentAudio === audio) {
+                currentAudio = null;
+                currentAudioResolve = null;
+            }
+            if (result.ok || result.canceled) {
+                try {
+                    audio.removeAttribute('src');
+                    audio.load();
+                } catch {
+                    /* ignore */
+                }
+            }
+            resolve(result);
+        };
+        currentAudio = audio;
+        currentAudioResolve = done;
+        audio.addEventListener('ended', () => done({ ok: true }), { once: true });
+        audio.addEventListener('error', () => done({ ok: false }), { once: true });
+        audio.src = src;
+        const playing = audio.play();
+        if (playing && typeof playing.catch === 'function') {
+            playing.catch((error) => done({ ok: false, blocked: error?.name === 'NotAllowedError' }));
+        }
+    });
+}
+
+function edgeAudioUrl(text, lang, settings = {}) {
+    const value = lang === 'en' ? 'en' : 'zh';
+    const voice = lang === 'en' ? settings.edgeEnVoice : settings.edgeZhVoice;
+    const rate = Number(settings.speechRate) || 0.85;
+    // 把音色和语速带进 URL，换了音色后浏览器不会继续播放旧缓存
+    const params = new URLSearchParams({
+        lang: value,
+        text: String(text),
+        v: voice || '',
+        r: rate.toFixed(2),
+    });
+    return `/api/tts/audio?${params.toString()}`;
+}
+
+/** 提前把下一句语音拉到浏览器缓存，播放时几乎不用等。 */
+export function prefetchSpeech(text, lang = 'zh', settings = {}) {
+    const value = String(text ?? '').trim();
+    if (!value) return;
+    if ((settings.ttsEngine || 'edge') === 'browser') return;
+    if (Date.now() < edgeBlockedUntil) return;
+    fetch(edgeAudioUrl(value, lang, settings)).catch(() => {});
 }
 
 export function speak(text, lang = 'zh', rate = 0.85, voiceURI = '') {
+    stopAudio();
     if (!('speechSynthesis' in window)) {
         toast('这个浏览器不支持朗读，可以看拼音来听写', 'error');
         return Promise.resolve(false);
@@ -505,8 +694,8 @@ export function speak(text, lang = 'zh', rate = 0.85, voiceURI = '') {
     utterance.lang = lang === 'en' ? 'en-US' : 'zh-CN';
     utterance.rate = Math.min(1.4, Math.max(0.5, Number(rate) || 0.85));
     utterance.pitch = 1;
-    const voices = getVoices(lang);
-    const chosen = voices.find((voice) => voice.voiceURI === voiceURI) || voices[0];
+    utterance.volume = 1;
+    const chosen = pickVoice(lang, voiceURI);
     if (chosen) utterance.voice = chosen;
     return new Promise((resolve) => {
         utterance.onend = () => resolve(true);
@@ -515,7 +704,31 @@ export function speak(text, lang = 'zh', rate = 0.85, voiceURI = '') {
     });
 }
 
+/**
+ * 统一的朗读入口：默认走服务器 Edge 语音，失败或用户选择浏览器时自动回退。
+ * settings 直接传 store.settings 即可。
+ */
+export async function speakFor(text, lang = 'zh', settings = {}, options = {}) {
+    const value = String(text ?? '');
+    if (!value.trim()) return false;
+    const engine = options.engine || (settings.ttsEngine === 'browser' ? 'browser' : 'edge');
+
+    if (engine === 'edge' && Date.now() >= edgeBlockedUntil) {
+        const result = await playAudio(edgeAudioUrl(value, lang, settings));
+        if (result.ok) return true;
+        if (result.canceled) return false;
+        // 服务端生成失败才暂时停用在线语音；自动播放被拦截时下次用户点击还能再试
+        if (!result.blocked) {
+            edgeBlockedUntil = Date.now() + EDGE_RETRY_MS;
+            if (!options.quiet) toast('在线语音暂时不可用，已改用浏览器朗读', 'error');
+        }
+    }
+
+    return speak(value, lang, settings.speechRate ?? 0.85, lang === 'en' ? settings.enVoiceURI : settings.voiceURI);
+}
+
 export function stopSpeaking() {
+    stopAudio();
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 }
 

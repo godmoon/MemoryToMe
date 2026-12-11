@@ -1,5 +1,16 @@
 import { api } from '../api.js';
-import { dueText, escapeHtml, fmtDateCN, kindBadge, speak, toast, todayStr } from '../utils.js';
+import {
+    dueText,
+    escapeHtml,
+    fmtDateCN,
+    fmtDuration,
+    kindBadge,
+    pointsEarnedHtml,
+    prefetchSpeech,
+    speakFor,
+    toast,
+    todayStr,
+} from '../utils.js';
 
 const EXTRA_KEY = 'mt-en-extra-count';
 
@@ -283,18 +294,48 @@ export async function renderSession(root, ctx, id) {
     let busy = false;
     let revealCurrent = null;
 
+    // 学习用时：每张卡出现时开始计时，作答或离开时结算
+    let cardShownAt = null;
+    let timedPosition = null;
+    const sendTime = (position, elapsedMs, beacon = false) => {
+        if (!elapsedMs) return;
+        if (beacon && navigator.sendBeacon) {
+            const payload = new Blob([JSON.stringify({ position, elapsedMs })], { type: 'application/json' });
+            navigator.sendBeacon(`/api/sessions/${id}/time`, payload);
+        } else {
+            api.post(`/api/sessions/${id}/time`, { position, elapsedMs }).catch(() => {});
+        }
+    };
+    const flushCurrentTime = ({ beacon = false } = {}) => {
+        if (cardShownAt === null) return;
+        const elapsedMs = Math.min(1800000, Math.max(0, Math.round(performance.now() - cardShownAt)));
+        const position = timedPosition;
+        cardShownAt = null;
+        if (elapsedMs < 300) return;
+        sendTime(position, elapsedMs, beacon);
+    };
+
     function cleanup() {
+        flushCurrentTime({ beacon: true });
         document.removeEventListener('keydown', onKey);
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('pagehide', onPageHide);
     }
 
     function speakWord() {
         const word = items[index].word;
         const settings = ctx.store.settings || {};
-        speak(word.text, 'en', settings.speechRate ?? 0.85, settings.enVoiceURI || '');
+        speakFor(word.text, 'en', settings);
+        const nextWord = items[index + 1]?.word;
+        if (nextWord) prefetchSpeech(nextWord.text, 'en', settings);
     }
 
     function renderCard() {
         const item = items[index];
+        if (timedPosition !== item.position) {
+            timedPosition = item.position;
+            cardShownAt = performance.now();
+        }
         const word = item.word;
         const total = items.length;
         const progress = Math.round(((index + 1) / total) * 100);
@@ -377,6 +418,8 @@ export async function renderSession(root, ctx, id) {
     async function answer(result) {
         if (busy || !revealed) return;
         busy = true;
+        const elapsedMs = cardShownAt === null ? 0 : Math.min(1800000, Math.max(0, Math.round(performance.now() - cardShownAt)));
+        cardShownAt = null;
         root.querySelectorAll('#en-actions button').forEach((button) => {
             button.disabled = true;
         });
@@ -384,6 +427,7 @@ export async function renderSession(root, ctx, id) {
             const updated = await api.post(`/api/sessions/${id}/answer`, {
                 wordId: items[index].word.id,
                 result,
+                elapsedMs,
             });
             items[index].result = result;
             if (updated.status === 'done') {
@@ -399,6 +443,7 @@ export async function renderSession(root, ctx, id) {
         } catch (error) {
             toast(error.message, 'error');
             busy = false;
+            cardShownAt = performance.now();
             root.querySelectorAll('#en-actions button').forEach((button) => {
                 button.disabled = false;
             });
@@ -417,7 +462,19 @@ export async function renderSession(root, ctx, id) {
         }
     }
 
+    // 切到后台时结算当前卡的用时，回来重新计时，避免挂机时间也算进去
+    const onVisibility = () => {
+        if (document.hidden) {
+            flushCurrentTime({ beacon: true });
+        } else if (!busy && timedPosition !== null && items[index] && !items[index].result) {
+            cardShownAt = performance.now();
+        }
+    };
+    const onPageHide = () => flushCurrentTime({ beacon: true });
+
     document.addEventListener('keydown', onKey);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('hashchange', cleanup, { once: true });
     renderCard();
 }
@@ -466,7 +523,7 @@ function renderSummary(root, ctx, session) {
             <div class="result-hero">
                 <div class="result-score">${score}<small>分</small></div>
                 <h1>${correct} 个认识 · ${wrong} 个再认</h1>
-                <p>英语单词 · 共 ${total} 个</p>
+                <p>英语单词 · 共 ${total} 个${session.elapsedMs ? ` · 用时 ${fmtDuration(session.elapsedMs)}` : ''}</p>
                 <div class="hero-actions" style="justify-content:center;margin-top:18px">
                     <a class="btn btn-primary" href="#/english">明天继续</a>
                     <a class="btn" href="#/words?lang=en">看看英语词库</a>
@@ -478,6 +535,8 @@ function renderSummary(root, ctx, session) {
                 <div class="stat-tile"><b>${wrong}</b><span>需要再认</span></div>
                 <div class="stat-tile"><b>${score}%</b><span>本次正确率</span></div>
             </div>
+
+            ${pointsEarnedHtml(session.points)}
 
             <div class="card card-pad">
                 <div class="section-head" style="margin-bottom:12px">
