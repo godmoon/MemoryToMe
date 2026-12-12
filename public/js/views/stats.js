@@ -263,7 +263,7 @@ function pointsReport(data) {
         if (!detail) return '<td>—</td>';
         const tip = `${labels[subject]}：正确率 ${pct(detail.accuracy)}（+${fmtPoints(
             detail.performancePoints,
-        )} 分）· 连续第 ${detail.streakDay} 天（+${fmtPoints(detail.attendancePoints)} 分）`;
+        )} 分）· 连续加成 +${fmtPoints(detail.attendancePoints)} 分（已连续 ${detail.streakDay} 天）`;
         return `<td title="${escapeHtml(tip)}">${fmtPoints(detail.totalPoints)}</td>`;
     };
 
@@ -328,8 +328,9 @@ function pointsReport(data) {
             </div>
 
             <p class="small muted points-note">
-                连续学习第 1–7 天分别 +1–+7 分，第 7 天以后每天 +7 分；正确率按 100 分折算，最多 +5 分。
-                每科每天最多 12 分。完成才算，断一天从第 1 天重新开始。
+                连续学习每天在上一天基础上 +1 分，最高 7 分；中间断一天，基础分减 2 分，断几天减几个 2 分，
+                最低到 0，回来继续时从基础分 +1。正确率按 100 分折算，最多 +5 分。
+                每科每天最多 12 分，完成才算。
                 ${totals.total ? `近 ${days.length} 天共 ${fmtPoints(totals.total)} 分。` : ''}
             </p>
         </div>`;

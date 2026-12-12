@@ -11,11 +11,12 @@ import {
 } from '../utils.js';
 
 const GRADES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级'];
+const TERM_SUFFIX = { 1: '上', 2: '下' };
 
 const STATUS_LABEL = {
     active: '进行中',
     completed: '已完成',
-    capped: '到上限',
+    capped: '做满上限',
     abandoned: '已放弃',
 };
 
@@ -23,15 +24,29 @@ function gradeName(grade) {
     return GRADES[Number(grade) - 1] || `${grade} 年级`;
 }
 
+function semesterName(grade, term) {
+    return `${gradeName(grade)}${TERM_SUFFIX[Number(term) === 2 ? 2 : 1]}`;
+}
+
 function ruleText(config) {
     return `做对 <b>${config.dailyCount}</b> 道 · 最后连对 <b>${config.streakRequired}</b> 道 · 最多做 <b>${config.maxCount}</b> 道`;
 }
 
-function gradeOptions(selected) {
-    return GRADES.map(
-        (name, index) =>
-            `<option value="${index + 1}" ${Number(selected) === index + 1 ? 'selected' : ''}>${name}</option>`,
-    ).join('');
+function semesterOptions(selectedGrade, selectedTerm) {
+    const grade = Number(selectedGrade);
+    const term = Number(selectedTerm) === 2 ? 2 : 1;
+    const options = [];
+    GRADES.forEach((name, index) => {
+        const value = index + 1;
+        [1, 2].forEach((item) => {
+            options.push(
+                `<option value="${value}-${item}" ${
+                    grade === value && term === item ? 'selected' : ''
+                }>${name}${TERM_SUFFIX[item]}</option>`,
+            );
+        });
+    });
+    return options.join('');
 }
 
 function statusBadge(status) {
@@ -81,8 +96,17 @@ function renderHistory(items) {
     const groups = [];
     for (const item of items) {
         const last = groups[groups.length - 1];
-        if (last && last.date === item.date && last.grade === item.grade) last.items.push(item);
-        else groups.push({ date: item.date, grade: item.grade, items: [item] });
+        if (last && last.date === item.date && last.grade === item.grade && last.term === item.term) {
+            last.items.push(item);
+        } else {
+            groups.push({
+                date: item.date,
+                grade: item.grade,
+                term: item.term,
+                semesterLabel: item.semesterLabel,
+                items: [item],
+            });
+        }
     }
 
     return groups
@@ -91,7 +115,7 @@ function renderHistory(items) {
         <div class="math-history-group">
             <div class="math-history-head">
                 <strong>${escapeHtml(fmtDateCN(group.date, false))}</strong>
-                <span>${gradeName(group.grade)} · ${group.items.length} 题</span>
+                <span>${escapeHtml(group.semesterLabel || semesterName(group.grade, group.term))} · ${group.items.length} 题</span>
             </div>
             ${group.items.map(historyRow).join('')}
         </div>`,
@@ -110,7 +134,9 @@ function progressHtml(session) {
             </div>
             <div class="row math-clock-row">
                 <span class="math-clock" id="math-clock">用时 ${fmtClock(session.elapsedMs)}</span>
-                <span class="badge badge-jade">${gradeName(session.grade)}</span>
+                <span class="badge badge-jade">${escapeHtml(
+                    session.semesterLabel || semesterName(session.grade, session.term),
+                )}</span>
             </div>
         </div>
         <div class="math-progress-bar"><i id="math-progress-bar" style="width:${width}%"></i></div>
@@ -178,7 +204,7 @@ function feedbackHtml() {
     return '<div class="math-feedback" id="math-feedback" aria-live="polite"></div>';
 }
 
-function startPanel(config, grade) {
+function startPanel(config) {
     return `
         <div class="math-hero card card-pad">
             <div class="math-hero-icon" aria-hidden="true">🧮</div>
@@ -187,7 +213,7 @@ function startPanel(config, grade) {
             <p class="small muted">可以在纸上列竖式，这里只填最后答案。错一题，连对会重新数，可能要补几道题把连对攒回来。</p>
             <button class="btn btn-primary btn-lg" id="math-start" type="button">开始今天的任务</button>
             <div class="row wrap math-hero-chips">
-                <span class="chip">${gradeName(grade)}</span>
+                <span class="chip">${escapeHtml(config.semesterLabel || semesterName(config.grade, config.term))}</span>
                 <span class="chip">每日 ${config.dailyCount} 道</span>
                 <span class="chip">上限 ${config.maxCount} 道</span>
             </div>
@@ -195,17 +221,23 @@ function startPanel(config, grade) {
 }
 
 function donePanel(session) {
+    const extra = session.isExtra;
+    const achieved = session.status === 'completed' || session.status === 'capped';
     const completed = session.status === 'completed';
-    const title = completed ? '今天的数学任务完成啦' : '今天先到这里';
-    const sub = completed
-        ? `做对 ${session.correctCount} 道（目标 ${session.targetCount} 道），最高连对 ${session.bestStreak} 道。`
-        : `已经做满 ${session.answeredCount} 道，今天先休息。明天重新开始，不用把剩下的带到明天。`;
+    const title = extra ? '这一轮也做完啦' : completed ? '今天的数学任务完成啦' : '今天的数学任务做满了';
+    const sub = extra
+        ? `这一轮做了 ${session.answeredCount} 道，额外加练不计学习积分。`
+        : completed
+          ? `做对 ${session.correctCount} 道（目标 ${session.targetCount} 道），最高连对 ${session.bestStreak} 道。`
+          : `已经做满 ${session.answeredCount} 道，这次也计入今天的学习积分。明天重新开始，不用把剩下的带到明天。`;
+    const icon = extra ? '🎈' : completed ? '🎉' : '🌙';
     return `
-        <div class="math-hero card card-pad ${completed ? 'math-done' : 'math-capped'}">
-            <div class="math-hero-icon" aria-hidden="true">${completed ? '🎉' : '🌙'}</div>
+        <div class="math-hero card card-pad ${achieved ? 'math-done' : 'math-capped'}">
+            <div class="math-hero-icon" aria-hidden="true">${icon}</div>
             <div class="row wrap" style="justify-content:center;gap:8px">
                 <h2>${title}</h2>
                 ${statusBadge(session.status)}
+                ${extra ? '<span class="badge badge-blue">加练</span>' : ''}
             </div>
             <p class="math-hero-rule">${sub}</p>
             <div class="math-result-grid">
@@ -218,10 +250,13 @@ function donePanel(session) {
                 本次用时 <b>${escapeHtml(fmtDuration(session.elapsedMs))}</b>
                 · 平均每题 <b>${escapeHtml(fmtDuration(session.averageMs))}</b>
             </p>
-            ${completed ? pointsEarnedHtml(session.points, { flat: true }) : ''}
-            <p class="small muted">${escapeHtml(fmtDateCN(session.date))} · ${gradeName(session.grade)} · 已做 ${session.answeredCount} 道</p>
+            ${!extra && achieved ? pointsEarnedHtml(session.points, { flat: true }) : ''}
+            <p class="small muted">${escapeHtml(fmtDateCN(session.date))} · ${escapeHtml(
+                session.semesterLabel || semesterName(session.grade, session.term),
+            )}${extra ? ' · 加练' : ''} · 已做 ${session.answeredCount} 道</p>
             <div class="row wrap" style="justify-content:center;margin-top:10px">
-                <a class="btn btn-primary" href="#/math/${session.id}">查看这次详情</a>
+                <button class="btn btn-primary" id="math-extra" type="button">再来一轮</button>
+                <a class="btn" href="#/math/${session.id}">查看这次详情</a>
                 <a class="btn" href="#/settings">调整数学设置</a>
             </div>
         </div>`;
@@ -256,8 +291,9 @@ function activePanel(session) {
 }
 
 function pageShell(config, session, mainHtml, historyHtml) {
-    // 进行中的任务锁定开始时的年级；已完成时下拉框跟随设置，方便安排明天
+    // 进行中的任务锁定开始时的年级和学期；已完成时下拉框跟随设置，方便安排下一轮
     const grade = session?.status === 'active' ? session.grade : config.grade;
+    const term = session?.status === 'active' ? session.term : config.term;
     return `
         <div class="fade-up math-page">
             <div class="section-head math-page-head">
@@ -266,8 +302,8 @@ function pageShell(config, session, mainHtml, historyHtml) {
                     <p class="page-sub">每天做一点，算得又快又准。</p>
                 </div>
                 <div class="row wrap math-head-actions">
-                    <label class="math-grade-label" for="math-grade">年级</label>
-                    <select class="select" id="math-grade">${gradeOptions(grade)}</select>
+                    <label class="math-grade-label" for="math-grade">学期</label>
+                    <select class="select" id="math-grade">${semesterOptions(grade, term)}</select>
                 </div>
             </div>
             <div class="math-layout">
@@ -470,7 +506,7 @@ function bindAnswer(root, ctx, session) {
                 const text = done
                     ? '正确！今天的任务完成啦。'
                     : capped
-                      ? '正确！今天已经做满上限，先休息一下。'
+                      ? '正确！今天已经做满上限，也算完成今天的任务。'
                       : '正确！';
                 setFeedback(root, text, 'ok');
                 setTimeout(reload, done || capped ? 1100 : 850);
@@ -519,29 +555,32 @@ function bindPage(root, ctx, today, session) {
     const start = root.querySelector('#math-start');
 
     select?.addEventListener('change', async () => {
-        const grade = Number(select.value);
+        const [grade, term] = String(select.value)
+            .split('-')
+            .map((value) => Number(value));
         const active = session && session.status === 'active';
-        if (active && grade !== session.grade) {
+        const changed = active && (grade !== session.grade || term !== session.term);
+        if (changed) {
             const ok = await confirmDialog({
-                title: '换年级重新开始？',
-                message: `今天正在进行${gradeName(session.grade)}的任务。换年级会结束这一组，已经答过的题会保留在历史里，确定吗？`,
-                confirmText: '换年级',
+                title: '换学期重新开始？',
+                message: `今天正在进行${semesterName(session.grade, session.term)}的任务。换学期会结束这一组，已经答过的题会保留在历史里，确定吗？`,
+                confirmText: '换学期',
                 danger: true,
             });
             if (!ok) {
-                select.value = String(session.grade);
+                select.value = `${session.grade}-${session.term}`;
                 return;
             }
             let restarted = false;
             try {
-                await api.post('/api/math/sessions', { grade, restart: true });
+                await api.post('/api/math/sessions', { grade, term, restart: true });
                 restarted = true;
-                await api.patch('/api/settings', { mathGrade: grade });
+                await api.patch('/api/settings', { mathGrade: grade, mathTerm: term });
                 await ctx.refresh();
-                toast(`已换成${gradeName(grade)}`, 'success');
+                toast(`已换成${semesterName(grade, term)}`, 'success');
             } catch (error) {
                 toast(error.message, 'error');
-                if (!restarted) select.value = String(session.grade);
+                if (!restarted) select.value = `${session.grade}-${session.term}`;
             }
             // 任务已经换掉时即使设置保存失败也要刷新，页面以服务端结果为准
             if (restarted && select.isConnected) await loadPage(root, ctx, { silent: true });
@@ -549,10 +588,10 @@ function bindPage(root, ctx, today, session) {
         }
 
         try {
-            await api.patch('/api/settings', { mathGrade: grade });
+            await api.patch('/api/settings', { mathGrade: grade, mathTerm: term });
             await ctx.refresh();
-            if (session && session.status !== 'active' && grade !== session.grade) {
-                toast('已保存，明天按新年级出题', 'success');
+            if (session && session.status !== 'active' && (grade !== session.grade || term !== session.term)) {
+                toast(`已保存，下一轮按${semesterName(grade, term)}出题`, 'success');
             }
             if (select.isConnected) await loadPage(root, ctx, { silent: true });
         } catch (error) {
@@ -561,16 +600,36 @@ function bindPage(root, ctx, today, session) {
     });
 
     start?.addEventListener('click', async () => {
-        const grade = Number(select?.value || today.config.grade);
+        const [grade, term] = String(select?.value || `${today.config.grade}-${today.config.term}`)
+            .split('-')
+            .map((value) => Number(value));
         start.disabled = true;
         start.textContent = '正在准备…';
         try {
-            await api.post('/api/math/sessions', { grade });
+            await api.post('/api/math/sessions', { grade, term });
             if (start.isConnected) await loadPage(root, ctx, { silent: true });
         } catch (error) {
             toast(error.message, 'error');
             start.disabled = false;
             start.textContent = '开始今天的任务';
+        }
+    });
+
+    const extra = root.querySelector('#math-extra');
+    extra?.addEventListener('click', async () => {
+        extra.disabled = true;
+        extra.textContent = '正在准备…';
+        try {
+            await api.post('/api/math/sessions', {
+                grade: session.grade,
+                term: session.term,
+                extra: true,
+            });
+            if (extra.isConnected) await loadPage(root, ctx, { silent: true });
+        } catch (error) {
+            toast(error.message, 'error');
+            extra.disabled = false;
+            extra.textContent = '再来一轮';
         }
     });
 
@@ -584,7 +643,7 @@ function renderPage(root, ctx, today, historyItems) {
     const config = today.config;
     let main;
     if (!session || session.status === 'abandoned') {
-        main = startPanel(config, config.grade);
+        main = startPanel(config);
     } else if (session.status === 'active') {
         main = activePanel(session);
     } else {
@@ -630,7 +689,9 @@ export async function renderSession(root, ctx, id) {
                 <div class="section-head">
                     <div>
                         <h1 class="page-title">数学任务详情</h1>
-                        <p class="page-sub">${escapeHtml(fmtDateCN(session.date))} · ${gradeName(session.grade)}</p>
+                        <p class="page-sub">${escapeHtml(fmtDateCN(session.date))} · ${escapeHtml(
+                            session.semesterLabel || semesterName(session.grade, session.term),
+                        )}${session.isExtra ? ' · 加练' : ''}</p>
                     </div>
                     <div class="row wrap">
                         <a class="btn" href="#/math">回到今日</a>
@@ -656,7 +717,11 @@ export async function renderSession(root, ctx, id) {
                         本次用时 <b>${escapeHtml(fmtDuration(session.elapsedMs))}</b>
                         · 平均每题 <b>${escapeHtml(fmtDuration(session.averageMs))}</b>
                     </p>
-                    ${session.status === 'completed' ? pointsEarnedHtml(session.points, { flat: true }) : ''}
+                    ${
+                        !session.isExtra && (session.status === 'completed' || session.status === 'capped')
+                            ? pointsEarnedHtml(session.points, { flat: true })
+                            : ''
+                    }
                 </div>
 
                 <div class="card card-pad" style="margin-top:18px">

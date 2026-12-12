@@ -136,6 +136,7 @@ api.patch(
         }
         const MATH_LIMITS = {
             mathGrade: [1, 6],
+            mathTerm: [1, 2],
             mathDailyCount: [10, 30],
         };
         for (const [key, [min, max]] of Object.entries(MATH_LIMITS)) {

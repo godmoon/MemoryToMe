@@ -149,12 +149,62 @@ function g1Three() {
     return intQuestion(`${a} + ${b} - ${c} =`, a + b - c);
 }
 
-const GRADE_1 = [
-    [4, g1Add20],
-    [4, g1Sub20],
-    [2, g1Add100],
-    [2, g1Sub100],
+function g1Sub20Borrow() {
+    const a = randInt(11, 18);
+    const b = randInt(a - 9, 9);
+    return intQuestion(`${a} - ${b} =`, a - b);
+}
+
+function g1Add10() {
+    const a = randInt(1, 9);
+    const b = randInt(1, 10 - a);
+    return intQuestion(`${a} + ${b} =`, a + b);
+}
+
+function g1Sub10() {
+    const a = randInt(2, 10);
+    const b = randInt(1, a - 1);
+    return intQuestion(`${a} - ${b} =`, a - b);
+}
+
+function g1Add20Carry() {
+    const a = randInt(2, 9);
+    const b = randInt(Math.max(2, 11 - a), 9);
+    return intQuestion(`${a} + ${b} =`, a + b);
+}
+
+function g1Tens() {
+    if (Math.random() < 0.5) {
+        const a = randInt(1, 8) * 10;
+        const b = randInt(1, (100 - a) / 10) * 10;
+        return intQuestion(`${a} + ${b} =`, a + b);
+    }
+    const a = randInt(2, 9) * 10;
+    const b = randInt(1, a / 10 - 1) * 10;
+    return intQuestion(`${a} - ${b} =`, a - b);
+}
+
+function g1Money() {
+    const a = randInt(1, 9);
+    const b = randInt(1, 9);
+    return intQuestion(`${a}元${b}角 = （）角`, a * 10 + b);
+}
+
+// 一年级上册：1~5、6~10 的认识和加减法，20 以内的进位加法
+const SEMESTER_1_1 = [
+    [4, g1Add10],
+    [4, g1Sub10],
+    [4, g1Add20Carry],
     [1, g1Three],
+];
+
+// 一年级下册：20 以内退位减法，100 以内数的认识与加减法（一）
+const SEMESTER_1_2 = [
+    [5, g1Sub20Borrow],
+    [3, g1Add100],
+    [3, g1Sub100],
+    [3, g1Tens],
+    [2, g1Money],
 ];
 
 /* -------------------------------- 二年级 -------------------------------- */
@@ -226,15 +276,50 @@ function g2Mixed() {
     return intQuestion(`${a} × ${b} - ${c} =`, a * b - c);
 }
 
-const GRADE_2 = [
+function g2Length() {
+    const kind = randInt(1, 3);
+    if (kind === 1) {
+        const a = randInt(1, 9);
+        return intQuestion(`${a}米 = （）厘米`, a * 100);
+    }
+    if (kind === 2) {
+        const a = randInt(1, 9);
+        return intQuestion(`${a}厘米 = （）毫米`, a * 10);
+    }
+    const a = randInt(1, 9) * 10;
+    return intQuestion(`${a}毫米 = （）厘米`, a / 10);
+}
+
+function g2Time() {
+    const kind = randInt(1, 3);
+    if (kind === 1) {
+        const a = randInt(1, 9);
+        return intQuestion(`${a}时 = （）分`, a * 60);
+    }
+    const a = randInt(1, 5);
+    const b = randInt(1, 5) * 10;
+    if (kind === 2) {
+        return intQuestion(`${a}时${b}分 = （）分`, a * 60 + b);
+    }
+    return intQuestion(`${a}分${b}秒 = （）秒`, a * 60 + b);
+}
+
+// 二年级上册：100 以内加减法（二）、表内乘法、长度单位、认识时间
+const SEMESTER_2_1 = [
+    [5, g2Add2],
+    [5, g2Sub2],
     [5, g2Mul],
-    [4, g2Div],
+    [2, g2Length],
+    [2, g2Time],
+];
+
+// 二年级下册：表内除法、有余数除法、混合运算、万以内数的认识
+const SEMESTER_2_2 = [
+    [5, g2Div],
     [2, g2Remainder],
-    [4, g2Add2],
-    [4, g2Sub2],
-    [3, g2AddSub3],
+    [4, g2Mixed],
+    [4, g2AddSub3],
     [2, g2Round],
-    [3, g2Mixed],
 ];
 
 /* -------------------------------- 三年级 -------------------------------- */
@@ -325,15 +410,57 @@ function g3Mixed() {
     return intQuestion(`(${a} - ${b}) ÷ ${c} =`, q);
 }
 
-const GRADE_3 = [
+function g3Perimeter() {
+    const a = randInt(2, 20);
+    const b = randInt(2, 20);
+    return intQuestion(`(${a} + ${b}) × 2 =`, (a + b) * 2);
+}
+
+function g3TimeCalc() {
+    if (Math.random() < 0.5) {
+        const a = randInt(2, 9);
+        return intQuestion(`${a}分 = （）秒`, a * 60);
+    }
+    const a = randInt(2, 5);
+    return intQuestion(`${a}时 = （）分`, a * 60);
+}
+
+function g3Double() {
+    const a = randInt(2, 20);
+    const b = randInt(2, 9);
+    return intQuestion(`${a} 的 ${b} 倍 =`, a * b);
+}
+
+function g3Area() {
+    const a = randInt(11, 99);
+    const b = randInt(2, 9);
+    return intQuestion(`${a} × ${b} =`, a * b);
+}
+
+function g3Days() {
+    const year = randInt(1990, 2035);
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return intQuestion(`${year}年2月有（）天`, leap ? 29 : 28);
+}
+
+// 三年级上册：万以内加减法（二）、倍的认识、多位数乘一位数、长方形和正方形、分数初步、时分秒
+const SEMESTER_3_1 = [
+    [5, g3AddSub],
     [5, g3Mul1],
-    [4, g3Mul2],
+    [2, g3Perimeter],
+    [3, g3FractionSame],
+    [2, g3TimeCalc],
+    [2, g3Double],
+];
+
+// 三年级下册：除数是一位数的除法、两位数乘两位数、面积、小数初步、年月日
+const SEMESTER_3_2 = [
     [5, g3Div1],
     [3, g3DivRemainder],
-    [4, g3AddSub],
-    [2, g3FractionSame],
+    [5, g3Mul2],
+    [2, g3Area],
     [3, g3Decimal1],
-    [4, g3Mixed],
+    [2, g3Days],
 ];
 
 /* -------------------------------- 四年级 -------------------------------- */
@@ -430,13 +557,51 @@ function g4Big() {
     return intQuestion(`${big} - ${small} =`, big - small);
 }
 
-const GRADE_4 = [
-    [4, g4Mul3x2],
-    [4, g4Div2],
+function g4Unit() {
+    const kind = randInt(1, 3);
+    if (kind === 1) {
+        const a = randInt(1, 9);
+        return intQuestion(`${a}公顷 = （）平方米`, a * 10000);
+    }
+    if (kind === 2) {
+        const a = randInt(1, 9);
+        return intQuestion(`${a}平方千米 = （）公顷`, a * 100);
+    }
+    const a = randInt(1, 9);
+    return intQuestion(`${a}万 = （）`, a * 10000);
+}
+
+function g4Triangle() {
+    const a = randInt(20, 100);
+    const b = randInt(20, 150 - a);
+    return intQuestion(`180 - ${a} - ${b} =`, 180 - a - b);
+}
+
+function g4Average() {
+    const avg = randInt(20, 99);
+    const d1 = randInt(-8, 8);
+    const d2 = randInt(-8, 8);
+    const a = avg + d1;
+    const b = avg + d2;
+    const c = avg - d1 - d2;
+    return intQuestion(`(${a} + ${b} + ${c}) ÷ 3 =`, avg);
+}
+
+// 四年级上册：大数的认识、三位数乘两位数、除数是两位数的除法、公顷和平方千米
+const SEMESTER_4_1 = [
+    [5, g4Mul3x2],
+    [5, g4Div2],
+    [3, g4Big],
+    [2, g4Unit],
+];
+
+// 四年级下册：四则运算、运算定律、小数的加减法、三角形、平均数
+const SEMESTER_4_2 = [
     [5, g4Mixed],
-    [3, g4Simple],
+    [4, g4Simple],
     [4, g4Decimal],
-    [2, g4Big],
+    [2, g4Triangle],
+    [2, g4Average],
 ];
 
 /* -------------------------------- 五年级 -------------------------------- */
@@ -518,14 +683,67 @@ function g5Mixed() {
     return decimalQuestion(`${tenths(a)} × ${tenths(b)} + ${c} =`, (a * b) / 100 + c);
 }
 
-const GRADE_5 = [
+function g5Area() {
+    const kind = randInt(1, 3);
+    if (kind === 1) {
+        const a = randInt(2, 20);
+        const b = randInt(2, 20);
+        return intQuestion(`${a} × ${b} =`, a * b);
+    }
+    if (kind === 2) {
+        const a = randInt(2, 20);
+        const b = randInt(1, 10) * 2;
+        return intQuestion(`${a} × ${b} ÷ 2 =`, (a * b) / 2);
+    }
+    const a = randInt(2, 15);
+    const b = randInt(2, 15);
+    const h = randInt(1, 6) * 2;
+    return intQuestion(`(${a} + ${b}) × ${h} ÷ 2 =`, ((a + b) * h) / 2);
+}
+
+function g5Factor() {
+    let x = randInt(2, 9);
+    let y = randInt(2, 9);
+    while (gcd(x, y) !== 1) y = randInt(2, 9);
+    const g = randInt(2, 12);
+    const a = g * x;
+    const b = g * y;
+    if (Math.random() < 0.5) {
+        return intQuestion(`${a} 和 ${b} 的最大公因数 =`, g);
+    }
+    return intQuestion(`${a} 和 ${b} 的最小公倍数 =`, g * x * y);
+}
+
+function g5Volume() {
+    const kind = randInt(1, 3);
+    const a = randInt(2, 12);
+    const b = randInt(2, 12);
+    const c = randInt(2, 12);
+    if (kind === 1) {
+        return intQuestion(`${a} × ${b} × ${c} =`, a * b * c);
+    }
+    if (kind === 2) {
+        return intQuestion(`(${a} × ${b} + ${a} × ${c} + ${b} × ${c}) × 2 =`, (a * b + a * c + b * c) * 2);
+    }
+    return intQuestion(`${a} × ${a} × ${a} =`, a * a * a);
+}
+
+// 五年级上册：小数乘除法、简易方程、多边形的面积
+const SEMESTER_5_1 = [
     [5, g5DecimalMul],
     [5, g5DecimalDiv],
-    [4, g5FractionAdd],
-    [4, g5FractionSub],
     [4, g5Equation],
     [2, g5EquationDecimal],
     [4, g5Mixed],
+    [3, g5Area],
+];
+
+// 五年级下册：因数与倍数、分数的加法和减法、长方体和正方体
+const SEMESTER_5_2 = [
+    [6, g5FractionAdd],
+    [6, g5FractionSub],
+    [3, g5Factor],
+    [4, g5Volume],
 ];
 
 /* -------------------------------- 六年级 -------------------------------- */
@@ -622,7 +840,24 @@ function g6Negative() {
     };
 }
 
-const GRADE_6 = [
+function g6Cylinder() {
+    const r = randInt(1, 10);
+    const h = randInt(2, 10);
+    if (Math.random() < 0.5) {
+        return decimalQuestion(`3.14 × ${r} × ${r} × ${h} =`, 3.14 * r * r * h);
+    }
+    return decimalQuestion(`2 × 3.14 × ${r} × ${h} =`, 2 * 3.14 * r * h);
+}
+
+function g6Cone() {
+    const r = randInt(1, 10);
+    // 让高是 3 的倍数，圆锥体积除以 3 后是有限小数
+    const h = pickOne([3, 6, 9]);
+    return decimalQuestion(`3.14 × ${r} × ${r} × ${h} ÷ 3 =`, (3.14 * r * r * h) / 3);
+}
+
+// 六年级上册：分数乘除法、比、圆、百分数（一）
+const SEMESTER_6_1 = [
     [5, g6FractionMul],
     [5, g6FractionDiv],
     [4, g6FractionMixed],
@@ -630,20 +865,52 @@ const GRADE_6 = [
     [2, g6PercentRate],
     [3, g6Ratio],
     [3, g6Circle],
-    [3, g6Negative],
 ];
 
-const GENERATORS = {
-    1: GRADE_1,
-    2: GRADE_2,
-    3: GRADE_3,
-    4: GRADE_4,
-    5: GRADE_5,
-    6: GRADE_6,
+// 六年级下册：负数、百分数（二）、圆柱与圆锥、比例
+const SEMESTER_6_2 = [
+    [4, g6Negative],
+    [4, g6PercentOf],
+    [3, g6PercentRate],
+    [3, g6Ratio],
+    [3, g6Cylinder],
+    [3, g6Cone],
+];
+
+// 人教版一至六年级上下册，共 12 个学期
+const SEMESTER_GENERATORS = {
+    '1-1': SEMESTER_1_1,
+    '1-2': SEMESTER_1_2,
+    '2-1': SEMESTER_2_1,
+    '2-2': SEMESTER_2_2,
+    '3-1': SEMESTER_3_1,
+    '3-2': SEMESTER_3_2,
+    '4-1': SEMESTER_4_1,
+    '4-2': SEMESTER_4_2,
+    '5-1': SEMESTER_5_1,
+    '5-2': SEMESTER_5_2,
+    '6-1': SEMESTER_6_1,
+    '6-2': SEMESTER_6_2,
 };
 
-function weightedQuestion(grade) {
-    const list = GENERATORS[grade] || GENERATORS[3];
+const SEMESTER_LABELS = {
+    1: { 1: '一年级上', 2: '一年级下' },
+    2: { 1: '二年级上', 2: '二年级下' },
+    3: { 1: '三年级上', 2: '三年级下' },
+    4: { 1: '四年级上', 2: '四年级下' },
+    5: { 1: '五年级上', 2: '五年级下' },
+    6: { 1: '六年级上', 2: '六年级下' },
+};
+
+function semesterLabel(grade, term) {
+    return SEMESTER_LABELS[grade]?.[term] || `${grade} 年级`;
+}
+
+function weightedQuestion(grade, term) {
+    const list =
+        SEMESTER_GENERATORS[`${grade}-${term}`] ||
+        SEMESTER_GENERATORS[`${grade}-1`] ||
+        SEMESTER_GENERATORS['3-1'];
     const total = list.reduce((sum, [weight]) => sum + weight, 0);
     let value = Math.random() * total;
     for (const [weight, make] of list) {
@@ -657,13 +924,13 @@ function weightedQuestion(grade) {
  * 生成一次任务的全部题目。先按题型权重随机出题，再做表达式去重。
  * 同一天最多会用到 3 倍日题量，所以这里一次生成足够多的题。
  */
-export function generateQuestions(grade, count) {
+export function generateQuestions(grade, count, term = 1) {
     const target = Math.max(1, Math.round(Number(count) || 0));
     const questions = [];
     const seen = new Set();
     const attempts = target * 60;
     for (let i = 0; i < attempts && questions.length < target; i += 1) {
-        const question = weightedQuestion(grade);
+        const question = weightedQuestion(grade, term);
         if (!question) continue;
         if (seen.has(question.expression)) continue;
         seen.add(question.expression);
@@ -671,7 +938,7 @@ export function generateQuestions(grade, count) {
     }
     // 极端情况下题目池不够大，允许少量重复，保证任务能开始
     while (questions.length < target) {
-        const question = weightedQuestion(grade);
+        const question = weightedQuestion(grade, term);
         if (!question) break;
         questions.push(question);
     }
@@ -771,10 +1038,14 @@ function mathRule(dailyCount) {
 
 function sessionFromRow(row) {
     if (!row) return null;
+    const term = row.term === 2 ? 2 : 1;
     return {
         id: row.id,
         date: row.date,
         grade: row.grade,
+        term,
+        semesterLabel: semesterLabel(row.grade, term),
+        isExtra: !!row.is_extra,
         status: row.status,
         targetCount: row.target_count,
         streakRequired: row.streak_required,
@@ -845,6 +1116,12 @@ function findLatestSession(date) {
         .get(date);
 }
 
+function findLatestMainSession(date) {
+    return db
+        .prepare('SELECT * FROM math_sessions WHERE date = ? AND is_extra = 0 ORDER BY started_at DESC LIMIT 1')
+        .get(date);
+}
+
 function sessionSummary(row) {
     const session = sessionFromRow(row);
     if (!session) return null;
@@ -856,8 +1133,11 @@ function sessionSummary(row) {
         remainingCorrect: Math.max(0, session.targetCount - session.correctCount),
         remainingStreak: Math.max(0, session.streakRequired - session.currentStreak),
         finished: session.status !== 'active',
-        // 当天第一次完成任务后才有积分；做到上限（capped）不算完成
-        points: session.status === 'completed' ? getSubjectPoints('math', session.date) : null,
+        // 当天第一次完成任务（含做满上限）后才有积分；额外加练不计积分
+        points:
+            !session.isExtra && (session.status === 'completed' || session.status === 'capped')
+                ? getSubjectPoints('math', session.date)
+                : null,
     };
 }
 
@@ -887,8 +1167,8 @@ function sessionPayload(row) {
     };
 }
 
-function createSession(grade, rule) {
-    const questions = generateQuestions(grade, rule.maxCount);
+function createSession(grade, term, rule, isExtra = false) {
+    const questions = generateQuestions(grade, rule.maxCount, term);
     if (questions.length < rule.maxCount) {
         throw new Error('题目生成失败，请稍后重试');
     }
@@ -898,10 +1178,20 @@ function createSession(grade, rule) {
     try {
         db.prepare(
             `INSERT INTO math_sessions
-             (id, date, grade, status, target_count, streak_required, max_count,
+             (id, date, grade, term, is_extra, status, target_count, streak_required, max_count,
               answered_count, correct_count, wrong_count, current_streak, best_streak, started_at)
-             VALUES (?, ?, ?, 'active', ?, ?, ?, 0, 0, 0, 0, 0, ?)`,
-        ).run(id, todayStr(), grade, rule.targetCount, rule.streakRequired, rule.maxCount, now);
+             VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, 0, 0, 0, 0, 0, ?)`,
+        ).run(
+            id,
+            todayStr(),
+            grade,
+            term,
+            isExtra ? 1 : 0,
+            rule.targetCount,
+            rule.streakRequired,
+            rule.maxCount,
+            now,
+        );
 
         const insertItem = db.prepare(
             `INSERT INTO math_items (session_id, position, type, expression, answer_json)
@@ -942,6 +1232,7 @@ mathApi.get(
     wrap((req, res) => {
         const settings = getSettings();
         const grade = clamp(settings.mathGrade, 1, 6);
+        const term = clamp(settings.mathTerm ?? 1, 1, 2);
         const today = todayStr();
         const active = findActiveSession(today);
         const latest = active || findLatestSession(today);
@@ -949,6 +1240,8 @@ mathApi.get(
         res.json({
             config: {
                 grade,
+                term,
+                semesterLabel: semesterLabel(grade, term),
                 dailyCount: rule.targetCount,
                 streakRequired: rule.streakRequired,
                 maxCount: rule.maxCount,
@@ -964,12 +1257,15 @@ mathApi.post(
         const body = req.body || {};
         const settings = getSettings();
         const grade = clamp(body.grade ?? settings.mathGrade, 1, 6);
+        const term = clamp(body.term ?? settings.mathTerm ?? 1, 1, 2);
         const restart = body.restart === true;
+        const extra = body.extra === true;
         const today = todayStr();
         const active = findActiveSession(today);
+        const restartingExtra = !!active?.is_extra;
 
         if (active) {
-            if (active.grade === grade && !restart) {
+            if (active.grade === grade && active.term === term && !restart) {
                 return res.json({ session: sessionPayload(active) });
             }
             if (!restart) {
@@ -984,13 +1280,24 @@ mathApi.post(
             );
         }
 
-        const latest = findLatestSession(today);
+        // 当天任务完成（或做满上限）后，可以再加练一轮；加练不计学习积分
+        if (extra || restartingExtra) {
+            const main = findLatestMainSession(today);
+            if (!main || (main.status !== 'completed' && main.status !== 'capped')) {
+                return fail(res, 409, '先完成今天的任务，再来加练一轮');
+            }
+            const rule = mathRule(settings.mathDailyCount);
+            const row = createSession(grade, term, rule, true);
+            return res.json({ session: sessionPayload(row), extra: true });
+        }
+
+        const latest = findLatestMainSession(today);
         if (latest && latest.status !== 'abandoned' && !restart) {
             return res.json({ session: sessionPayload(latest), alreadyDone: true });
         }
 
         const rule = mathRule(settings.mathDailyCount);
-        const row = createSession(grade, rule);
+        const row = createSession(grade, term, rule, false);
         res.json({ session: sessionPayload(row) });
     }),
 );
@@ -1084,8 +1391,10 @@ mathApi.post(
             );
 
             db.exec('COMMIT');
-            // 完成当天任务才发积分，做到上限不算
-            if (status === 'completed') refreshDailyPoints(session.date, 'math');
+            // 完成当天任务或做满上限都发积分；额外加练不计积分
+            if (!session.is_extra && (status === 'completed' || status === 'capped')) {
+                refreshDailyPoints(session.date, 'math');
+            }
             outcome = {
                 correct,
                 expected: answerText(expected),
@@ -1124,7 +1433,8 @@ mathApi.get(
         const offset = clamp(req.query.offset ?? 0, 0, 100000);
         const rows = db
             .prepare(
-                `SELECT i.*, s.date AS session_date, s.grade AS session_grade, s.status AS session_status
+                `SELECT i.*, s.date AS session_date, s.grade AS session_grade, s.term AS session_term,
+                        s.is_extra AS session_is_extra, s.status AS session_status
                  FROM math_items i
                  JOIN math_sessions s ON s.id = i.session_id
                  WHERE i.is_correct IS NOT NULL
@@ -1140,6 +1450,9 @@ mathApi.get(
                     sessionId: row.session_id,
                     date: row.session_date,
                     grade: row.session_grade,
+                    term: row.session_term === 2 ? 2 : 1,
+                    semesterLabel: semesterLabel(row.session_grade, row.session_term),
+                    isExtra: !!row.session_is_extra,
                     sessionStatus: row.session_status,
                 };
             }),

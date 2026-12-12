@@ -62,26 +62,38 @@ function planCard(lang, title, desc, settings) {
         </div>`;
 }
 
+function mathSemesterOptions(grade, term) {
+    const names = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级'];
+    const options = [];
+    names.forEach((name, index) => {
+        const value = index + 1;
+        [1, 2].forEach((item) => {
+            options.push(
+                `<option value="${value}-${item}" ${
+                    grade === value && term === item ? 'selected' : ''
+                }>${name}${item === 2 ? '下' : '上'}</option>`,
+            );
+        });
+    });
+    return options.join('');
+}
+
 function mathCard(settings) {
     const grade = Number(settings.mathGrade) || 3;
+    const term = Number(settings.mathTerm) === 2 ? 2 : 1;
     const count = Number(settings.mathDailyCount) || 30;
     const streak = Math.min(20, count);
     return `
         <div class="card card-pad math-settings-card">
             <div class="section-head" style="margin-bottom:4px">
-                <div><h2>数学每日任务</h2><p>选好年级和每天题数，连对要求和上限会自动算好。</p></div>
+                <div><h2>数学每日任务</h2><p>选好学期和每天题数，连对要求和上限会自动算好。</p></div>
                 <span class="badge badge-amber">数学</span>
             </div>
 
             <div class="setting-row">
-                <div class="setting-text"><strong>年级</strong><span>题目按这个年级的计算范围出，不会超纲。</span></div>
-                <select class="select" id="mathGrade" style="width:auto;min-width:130px">
-                    ${['一年级', '二年级', '三年级', '四年级', '五年级', '六年级']
-                        .map(
-                            (name, index) =>
-                                `<option value="${index + 1}" ${grade === index + 1 ? 'selected' : ''}>${name}</option>`,
-                        )
-                        .join('')}
+                <div class="setting-text"><strong>学期</strong><span>按人教版这一册的计算内容出题，不会超纲。</span></div>
+                <select class="select" id="mathSemester" style="width:auto;min-width:130px">
+                    ${mathSemesterOptions(grade, term)}
                 </select>
             </div>
 
@@ -99,8 +111,8 @@ function mathCard(settings) {
             </div>
 
             <p class="small muted" style="margin:6px 0 0">
-                错一题连对会重新数；做满上限就结束，今天不把剩下的带到明天。
-                正在进行的任务会保持开始时的年级和题数，改动从下一组任务生效。
+                错一题连对会重新数；做满上限也算完成当天任务。完成后还想练，可以在数学页点“再来一轮”，加练不计积分。
+                正在进行的任务会保持开始时的学期和题数，改动从下一组任务生效。
             </p>
         </div>`;
 }
@@ -343,8 +355,11 @@ export async function render(root, ctx) {
         numberField(`${lang}MaxNew`, `${lang}MaxNew`, 0, 50);
     }
 
-    root.querySelector('#mathGrade').addEventListener('change', (event) => {
-        save({ mathGrade: Number(event.target.value) });
+    root.querySelector('#mathSemester').addEventListener('change', (event) => {
+        const [grade, term] = String(event.target.value)
+            .split('-')
+            .map((value) => Number(value));
+        save({ mathGrade: grade, mathTerm: term });
     });
 
     const mathCount = root.querySelector('#mathDailyCount');

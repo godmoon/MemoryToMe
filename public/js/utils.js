@@ -168,7 +168,7 @@ export function pointsEarnedHtml(points, { label = '今天', flat = false } = {}
                 <strong>+${fmtPoints(points.totalPoints)}</strong>
             </div>
             <div class="points-earned-parts">
-                <span class="points-part-item">连续第 <b>${points.streakDay}</b> 天 <em>+${fmtPoints(points.attendancePoints)}</em></span>
+                <span class="points-part-item">连续加成 <em>+${fmtPoints(points.attendancePoints)}</em></span>
                 <span class="points-part-item">正确率 <b>${pct(points.accuracy)}</b> <em>+${fmtPoints(points.performancePoints)}</em></span>
             </div>
         </div>`;

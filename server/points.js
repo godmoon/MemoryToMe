@@ -3,20 +3,25 @@
  *
  * 规则集中在 POINT_RULES 里，以后调整分值只改这里：
  * - 每科每天完成一次正常任务就记一条积分；
- * - 连续学习第 1 天 1 分、第 2 天 2 分……第 7 天 7 分，之后每天都是 7 分；
+ * - 连续学习每天在基础分上 +1：第 1 天 1 分、第 2 天 2 分……最多 7 分；
+ * - 中间断一天，基础分减 2（断几天就减几个 2，最低减到 0），回来继续时再从基础分 +1；
+ *   例如第 4 天 4 分后断一天，下一次学习拿 3 分；
  * - 当天正确率折算成 0–5 分（正确率 / 100 × 5）；
  * - 当天积分 = 连续加成分 + 正确率积分，每科每天最多 12 分。
  *
- * 额外练习（config.extra）和数学“做到上限”（capped）不算完成，不发积分。
+ * 额外练习（config.extra）和数学额外加练（is_extra）不计分；
+ * 数学做满上限（capped）也算完成当天任务。
  */
 import { db } from './db.js';
-import { addDays, clamp, safeJson, todayStr } from './util.js';
+import { addDays, clamp, diffDays, safeJson, todayStr } from './util.js';
 
 export const POINT_SUBJECTS = ['zh', 'en', 'math'];
 
 export const POINT_RULES = {
-    // 连续学习加成的上限：第 7 天及以后每天 7 分
+    // 连续学习加成的上限：基础分最高累计到 7 分（第 7 天及以后每天 7 分）
     maxStreakPoints: 7,
+    // 断一天，基础分减 2；连续断几天就扣几个 2 分
+    breakPenalty: 2,
     // 正确率积分每天每科最多 5 分
     maxPerformancePoints: 5,
     // 正确率按 100 分制折算
@@ -41,7 +46,7 @@ function subjectTotals(subject, date) {
                 `SELECT COALESCE(SUM(correct_count), 0) AS correct,
                         COALESCE(SUM(answered_count), 0) AS total
                  FROM math_sessions
-                 WHERE date = ? AND status = 'completed'`,
+                 WHERE date = ? AND is_extra = 0 AND status IN ('completed', 'capped')`,
             )
             .get(date);
         return { correct: row.correct || 0, total: row.total || 0 };
@@ -65,7 +70,11 @@ function subjectTotals(subject, date) {
 function completedDateSet(subject) {
     const set = new Set();
     if (subject === 'math') {
-        for (const row of db.prepare("SELECT DISTINCT date FROM math_sessions WHERE status = 'completed'").all()) {
+        for (const row of db
+            .prepare(
+                "SELECT DISTINCT date FROM math_sessions WHERE is_extra = 0 AND status IN ('completed', 'capped')",
+            )
+            .all()) {
             set.add(row.date);
         }
         return set;
@@ -141,21 +150,54 @@ export function getDayPoints(date) {
 }
 
 /**
+ * 按历史完成记录推演某天的连续加成。
+ * 不用每天定时扣分：发分时用上次完成日期、基础分和中间间隔天数算出来。
+ */
+function attendanceForDate(subject, date) {
+    const set = completedDateSet(subject);
+    if (!set.has(date)) return null;
+
+    const dates = [...set].filter((item) => item <= date).sort();
+    let base = 0;
+    let streakDay = 0;
+    let prev = null;
+
+    for (const current of dates) {
+        if (prev) {
+            const gap = diffDays(prev, current);
+            if (gap > 1) {
+                // 断一天减 2 分，连续断几天就减几个 2 分，最低到 0
+                base = Math.max(0, base - POINT_RULES.breakPenalty * (gap - 1));
+                streakDay = 1;
+            } else {
+                streakDay += 1;
+            }
+        } else {
+            streakDay = 1;
+        }
+        base = Math.min(POINT_RULES.maxStreakPoints, base + 1);
+        prev = current;
+    }
+
+    return { attendancePoints: base, streakDay };
+}
+
+/**
  * 重新计算并写入某天某科的积分。
  * 每科每天只保留一条记录，重复完成同一天的任务会按当天汇总重新算，不会叠加。
  */
 export function refreshDailyPoints(date, subject) {
     if (!isSubject(subject)) return null;
     const { correct, total } = subjectTotals(subject, date);
-    const done = total > 0 && completedDateSet(subject).has(date);
+    const attendance = attendanceForDate(subject, date);
 
-    if (!done) {
+    if (!attendance || total <= 0) {
         db.prepare('DELETE FROM subject_points WHERE date = ? AND subject = ?').run(date, subject);
         return null;
     }
 
-    const streakDay = streakEndingAt(subject, date);
-    const attendancePoints = Math.min(POINT_RULES.maxStreakPoints, Math.max(0, streakDay));
+    const streakDay = attendance.streakDay;
+    const attendancePoints = attendance.attendancePoints;
     const rawAccuracy = (correct / total) * POINT_RULES.accuracyMax;
     const accuracy = round1(Math.min(POINT_RULES.accuracyMax, rawAccuracy));
     const performancePoints = round1((accuracy / POINT_RULES.accuracyMax) * POINT_RULES.maxPerformancePoints);

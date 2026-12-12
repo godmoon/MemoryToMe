@@ -103,6 +103,10 @@ CREATE TABLE IF NOT EXISTS math_sessions (
     id TEXT PRIMARY KEY,
     date TEXT NOT NULL,
     grade INTEGER NOT NULL,
+    -- 学期：1 = 上册，2 = 下册
+    term INTEGER NOT NULL DEFAULT 1,
+    -- 当天完成后的加练轮次，不计学习积分
+    is_extra INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     target_count INTEGER NOT NULL,
     streak_required INTEGER NOT NULL,
@@ -168,6 +172,9 @@ ensureColumn('words', 'advance_rank', 'INTEGER NOT NULL DEFAULT 0');
 // 学习时间统计：老库补上用时字段
 ensureColumn('sessions', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('session_items', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
+// 数学学期细分：老库的数学任务都按上册处理
+ensureColumn('math_sessions', 'term', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('math_sessions', 'is_extra', 'INTEGER NOT NULL DEFAULT 0');
 
 export const DEFAULT_SETTINGS = {
     // 语文、英语各自维护每日复习量、新词量和单日新词上限
@@ -192,8 +199,9 @@ export const DEFAULT_SETTINGS = {
     theme: 'paper',
     lang: 'zh',
     showMeaning: true,
-    // 数学每日任务：年级和每天要做对的题数；连对要求与上限由服务端自动计算
+    // 数学每日任务：学期由年级 + 上下册组成；连对要求与上限由服务端自动计算
     mathGrade: 3,
+    mathTerm: 1,
     mathDailyCount: 30,
 };
 
