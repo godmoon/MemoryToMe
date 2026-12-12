@@ -177,13 +177,12 @@ ensureColumn('math_sessions', 'term', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('math_sessions', 'is_extra', 'INTEGER NOT NULL DEFAULT 0');
 
 export const DEFAULT_SETTINGS = {
-    // 语文、英语各自维护每日复习量、新词量和单日新词上限
-    zhReviewPerDay: 15,
+    // 语文、英语各自维护每日总词数和其中想学的新词数
+    // 新词不够时用复习词补，复习词不够时用新词补，最终凑够每天总词数
+    zhDailyTotal: 20,
     zhNewPerDay: 5,
-    zhMaxNew: 10,
-    enReviewPerDay: 15,
+    enDailyTotal: 20,
     enNewPerDay: 5,
-    enMaxNew: 10,
     order: 'mixed',
     showPinyin: true,
     autoSpeak: true,
@@ -199,10 +198,15 @@ export const DEFAULT_SETTINGS = {
     theme: 'paper',
     lang: 'zh',
     showMeaning: true,
-    // 数学每日任务：学期由年级 + 上下册组成；连对要求与上限由服务端自动计算
+    // 数学每日任务：学期由年级 + 上下册组成；题量和连对要求都可以自己设置
     mathGrade: 3,
     mathTerm: 1,
-    mathDailyCount: 30,
+    // 每天最少做多少道（含做错的）
+    mathMinCount: 20,
+    // 每天最多做的题数（含做错的），必须大于最少做题数
+    mathMaxCount: 60,
+    // 中途答错后，最后要连续做对多少道才能结束
+    mathStreakCount: 20,
 };
 
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
@@ -224,23 +228,47 @@ export function getSettings() {
         result[key] = value === undefined ? DEFAULT_SETTINGS[key] : value;
     }
 
-    // 旧版本只有一组 dailyTotal / newPerDay / maxNew。
-    // 升级时把“总词量 - 新词”拆成复习数量，语文、英语先沿用同一份旧值。
-    const legacyTotal = readSetting('dailyTotal');
-    if (legacyTotal !== undefined) {
-        const legacyNew = Number(readSetting('newPerDay') ?? 5);
-        const legacyMax = Number(readSetting('maxNew') ?? 10);
-        const legacyReview = Math.max(0, Number(legacyTotal) - legacyNew);
-        const legacy = {
-            zhReviewPerDay: legacyReview,
-            zhNewPerDay: legacyNew,
-            zhMaxNew: legacyMax,
-            enReviewPerDay: legacyReview,
-            enNewPerDay: legacyNew,
-            enMaxNew: legacyMax,
-        };
-        for (const [key, value] of Object.entries(legacy)) {
-            if (readSetting(key) === undefined) result[key] = value;
+    // 旧版本语文、英语分别保存“每天复习 + 每天新词”，没有单独的每日总词数。
+    // 升级时把“复习 + 新词”换算成每天总词数，新词数保持不变。
+    const legacyGlobalTotal = readSetting('dailyTotal');
+    const legacyGlobalNew = readSetting('newPerDay');
+    for (const lang of ['zh', 'en']) {
+        const totalKey = `${lang}DailyTotal`;
+        if (readSetting(totalKey) !== undefined) continue;
+
+        const legacyReview = readSetting(`${lang}ReviewPerDay`);
+        const legacyNew = readSetting(`${lang}NewPerDay`);
+        let legacyTotal;
+        if (legacyReview !== undefined || legacyNew !== undefined) {
+            legacyTotal = (Number(legacyReview) || 0) + (Number(legacyNew) || 0);
+        } else if (legacyGlobalTotal !== undefined) {
+            legacyTotal = Number(legacyGlobalTotal);
+        }
+        if (legacyTotal !== undefined && Number.isFinite(legacyTotal)) {
+            result[totalKey] = Math.min(100, Math.max(1, Math.round(legacyTotal)));
+        }
+        // 更早的版本只有一组全局新词数
+        if (readSetting(`${lang}NewPerDay`) === undefined && legacyGlobalNew !== undefined) {
+            result[`${lang}NewPerDay`] = Math.min(50, Math.max(0, Math.round(Number(legacyGlobalNew) || 0)));
+        }
+    }
+    // 新词数不能超过每天总词数
+    for (const lang of ['zh', 'en']) {
+        const total = Math.min(100, Math.max(1, Math.round(Number(result[`${lang}DailyTotal`]) || 20)));
+        const fresh = Math.round(Number(result[`${lang}NewPerDay`]));
+        result[`${lang}DailyTotal`] = total;
+        result[`${lang}NewPerDay`] = Math.min(50, total, Math.max(0, Number.isFinite(fresh) ? fresh : 5));
+    }
+    // 旧版本数学只有一个“每天题数”，升级后拆成三个可配置项：
+    // 最少做多少道、最多做多少道、连对要求。原来的最多做是每天题数的 3 倍。
+    const legacyMathDaily = readSetting('mathDailyCount');
+    if (legacyMathDaily !== undefined) {
+        const legacy = Math.min(100, Math.max(1, Math.round(Number(legacyMathDaily) || 20)));
+        const legacyMax = Math.min(300, Math.max(legacy + 1, legacy * 3));
+        if (readSetting('mathMinCount') === undefined) result.mathMinCount = legacy;
+        if (readSetting('mathMaxCount') === undefined) result.mathMaxCount = legacyMax;
+        if (readSetting('mathStreakCount') === undefined) {
+            result.mathStreakCount = Math.min(legacyMax, Math.min(20, legacy));
         }
     }
     return result;
@@ -248,25 +276,23 @@ export function getSettings() {
 
 /**
  * 把“语文/英语分开的每日计划”换算成 buildPlan 认识的通用格式。
- * 每天总词量 = 复习数量 + 实际可用的新词数量（受新词上限约束）。
+ * 每天总词数固定，新词数是其中想学多少个；不够的部分由另一种词补齐。
  */
 export function planSettings(settings, lang = 'zh') {
     const en = lang === 'en';
-    const reviewValue = Number(en ? settings.enReviewPerDay : settings.zhReviewPerDay);
+    const totalValue = Number(en ? settings.enDailyTotal : settings.zhDailyTotal);
     const newValue = Number(en ? settings.enNewPerDay : settings.zhNewPerDay);
-    const maxValue = Number(en ? settings.enMaxNew : settings.zhMaxNew);
 
-    const reviewPerDay = Math.min(100, Math.max(0, Number.isFinite(reviewValue) ? reviewValue : 15));
-    const maxNew = Math.min(50, Math.max(0, Number.isFinite(maxValue) ? maxValue : 10));
-    const newPerDay = Math.min(maxNew, Math.min(50, Math.max(0, Number.isFinite(newValue) ? newValue : 5)));
-    // 单日总词量仍保持最多 100；两个数相加超过 100 时优先保留新词额度
-    const reviewFinal = Math.min(reviewPerDay, 100 - newPerDay);
+    const dailyTotal = Math.min(100, Math.max(1, Math.round(Number.isFinite(totalValue) ? totalValue : 20)));
+    const newPerDay = Math.min(
+        dailyTotal,
+        Math.max(0, Math.round(Number.isFinite(newValue) ? newValue : Math.min(5, dailyTotal))),
+    );
 
     return {
         ...settings,
-        dailyTotal: Math.max(1, reviewFinal + newPerDay),
+        dailyTotal,
         newPerDay,
-        maxNew,
     };
 }
 

@@ -143,19 +143,25 @@ function collectResultWrongChars(items) {
             if (!char) continue;
             let entry = map.get(char);
             if (!entry) {
-                entry = { char, pinyin: '', count: 0, words: new Set() };
+                entry = { char, pinyin: '', count: 0, words: new Map() };
                 map.set(char, entry);
             }
             if (!seen.has(char)) {
                 seen.add(char);
                 entry.count += 1;
             }
-            entry.words.add(item.word.text);
+            if (!entry.words.has(item.word.id)) {
+                entry.words.set(item.word.id, {
+                    id: item.word.id,
+                    text: item.word.text,
+                    pinyin: item.word.pinyin || '',
+                });
+            }
             if (!entry.pinyin && pairs[index]?.py) entry.pinyin = pairs[index].py;
         }
     }
     return [...map.values()]
-        .map((entry) => ({ ...entry, words: [...entry.words] }))
+        .map((entry) => ({ ...entry, words: [...entry.words.values()] }))
         .sort((a, b) => b.count - a.count || a.char.localeCompare(b.char, 'zh'));
 }
 

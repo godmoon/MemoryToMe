@@ -2,7 +2,24 @@ import { escapeHtml, fmtDateCN, openModal, speakFor } from './utils.js';
 
 function normalizeWords(words) {
     if (!Array.isArray(words)) return [];
-    return words.filter((word) => word && word.text);
+    return words
+        .map((word) => (typeof word === 'string' ? { text: word } : word))
+        .filter((word) => word && word.text);
+}
+
+/** 默写单的提示词语：把要写的字换成方框，最多给 3 个组词。 */
+function hintWords(entry, limit = 3) {
+    const seen = new Set();
+    const hints = [];
+    for (const word of normalizeWords(entry.words)) {
+        const text = String(word.text).trim();
+        if (!text || !text.includes(entry.char)) continue;
+        if (seen.has(text)) continue;
+        seen.add(text);
+        hints.push(text.split(entry.char).join('□'));
+        if (hints.length >= limit) break;
+    }
+    return hints;
 }
 
 /**
@@ -29,13 +46,19 @@ export function openCharSheet(entries, options = {}) {
     }
 
     const items = list
-        .map(
-            (entry) => `
+        .map((entry) => {
+            const hints = hintWords(entry);
+            return `
         <div class="sheet-item">
             <div class="sheet-pinyin">${entry.pinyin ? escapeHtml(entry.pinyin) : '<span class="muted">读一读</span>'}</div>
+            ${
+                hints.length
+                    ? `<div class="sheet-hint">提示：${hints.map((hint) => `<span>${escapeHtml(hint)}</span>`).join('')}</div>`
+                    : ''
+            }
             <div class="sheet-boxes">${Array.from({ length: lines }, () => '<span class="sheet-box"></span>').join('')}</div>
-        </div>`,
-        )
+        </div>`;
+        })
         .join('');
 
     openModal(
@@ -128,9 +151,10 @@ export function openCharPractice(entry, options = {}) {
                 ${
                     words.length
                         ? words
-                              .map(
-                                  (word) =>
-                                      `<a class="chip" href="#/words/${word.id}" data-close>${escapeHtml(word.text)}</a>`,
+                              .map((word) =>
+                                  word.id
+                                      ? `<a class="chip" href="#/words/${word.id}" data-close>${escapeHtml(word.text)}</a>`
+                                      : `<span class="chip">${escapeHtml(word.text)}</span>`,
                               )
                               .join('')
                         : '<p class="muted small" style="margin:0">词库里还没有包含这个字的词。</p>'

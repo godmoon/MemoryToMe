@@ -35,9 +35,11 @@ function switchRow(id, title, desc, checked) {
 }
 
 function planCard(lang, title, desc, settings) {
-    const review = settings[`${lang}ReviewPerDay`] ?? 15;
-    const fresh = settings[`${lang}NewPerDay`] ?? 5;
-    const max = settings[`${lang}MaxNew`] ?? 10;
+    const total = Math.min(100, Math.max(1, Number(settings[`${lang}DailyTotal`] ?? 20) || 20));
+    const fresh = Math.min(
+        Math.min(50, total),
+        Math.max(0, Number(settings[`${lang}NewPerDay`] ?? 5) || 0),
+    );
     return `
         <div class="card card-pad">
             <div class="section-head" style="margin-bottom:4px">
@@ -46,19 +48,15 @@ function planCard(lang, title, desc, settings) {
             </div>
 
             <div class="setting-row">
-                <div class="setting-text"><strong>每天复习</strong><span>每天最多安排多少个复习词（0–100）。</span></div>
-                <input class="number-input" id="${lang}ReviewPerDay" type="number" min="0" max="100" value="${review}">
-            </div>
-            <div class="setting-row">
-                <div class="setting-text"><strong>每天新词</strong><span>每天最多第一次听写几个词（0–50）。</span></div>
-                <input class="number-input" id="${lang}NewPerDay" type="number" min="0" max="50" value="${fresh}">
+                <div class="setting-text"><strong>每天总词数</strong><span>每天总共听写多少个词（1–100）。</span></div>
+                <input class="number-input" id="${lang}DailyTotal" type="number" min="1" max="100" value="${total}">
             </div>
             <div class="setting-row" style="border-bottom:0">
-                <div class="setting-text"><strong>新词上限</strong><span>即使复习词少，新词也不会超过这个数（0–50）。</span></div>
-                <input class="number-input" id="${lang}MaxNew" type="number" min="0" max="50" value="${max}">
+                <div class="setting-text"><strong>每天新词</strong><span>每天想新学多少个词（0–${Math.min(50, total)}）；新词不够时用复习词补。</span></div>
+                <input class="number-input" id="${lang}NewPerDay" type="number" min="0" max="${Math.min(50, total)}" value="${fresh}">
             </div>
 
-            <p class="small muted" style="margin:4px 0 0">每天总词量 = 复习数量 + 新词数量，最多 100 个。</p>
+            <p class="small muted" style="margin:4px 0 0">复习部分 = 总词数 - 新词。新词不够就用复习词补；复习词不够就用新词补，尽量凑够每天总词数。</p>
         </div>`;
 }
 
@@ -81,12 +79,19 @@ function mathSemesterOptions(grade, term) {
 function mathCard(settings) {
     const grade = Number(settings.mathGrade) || 3;
     const term = Number(settings.mathTerm) === 2 ? 2 : 1;
-    const count = Number(settings.mathDailyCount) || 30;
-    const streak = Math.min(20, count);
+    const minCount = Math.min(100, Math.max(1, Math.round(Number(settings.mathMinCount) || 20)));
+    const maxCount = Math.min(
+        300,
+        Math.max(minCount + 1, Math.round(Number(settings.mathMaxCount) || Math.max(minCount + 1, minCount * 3))),
+    );
+    const streakCount = Math.min(
+        maxCount,
+        Math.max(1, Math.round(Number(settings.mathStreakCount) || Math.min(20, minCount))),
+    );
     return `
         <div class="card card-pad math-settings-card">
             <div class="section-head" style="margin-bottom:4px">
-                <div><h2>数学每日任务</h2><p>选好学期和每天题数，连对要求和上限会自动算好。</p></div>
+                <div><h2>数学每日任务</h2><p>题量和连对要求都可以自己设置。</p></div>
                 <span class="badge badge-amber">数学</span>
             </div>
 
@@ -98,21 +103,32 @@ function mathCard(settings) {
             </div>
 
             <div class="setting-row">
-                <div class="setting-text"><strong>每天题数</strong><span>每天要做对多少道（10–30 道）。</span></div>
-                <input class="number-input" id="mathDailyCount" type="number" min="10" max="30" value="${count}">
+                <div class="setting-text"><strong>每天最少做</strong><span>至少做这么多道，做错的也算（1–100 道）。</span></div>
+                <input class="number-input" id="mathMinCount" type="number" min="1" max="100" value="${minCount}">
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-text"><strong>每天最多做</strong><span>含做错的题，必须大于最少做的题数（2–300 道）。</span></div>
+                <input class="number-input" id="mathMaxCount" type="number" min="${minCount + 1}" max="300" value="${maxCount}">
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-text"><strong>连对要求</strong><span>中途答错后，最后要连续做对这么多道才能结束（1–最多做的题数）。</span></div>
+                <input class="number-input" id="mathStreakCount" type="number" min="1" max="${maxCount}" value="${streakCount}">
             </div>
 
             <div class="setting-row" style="border-bottom:0">
                 <div class="setting-text">
-                    <strong>自动规则</strong>
-                    <span id="math-rule-preview">做对 ${count} 道 · 最后连对 ${streak} 道 · 最多做 ${count * 3} 道</span>
+                    <strong>当前规则</strong>
+                    <span id="math-rule-preview">做够至少 ${minCount} 道 · 连对 ${streakCount} 道可结束 · 最多做 ${maxCount} 道</span>
                 </div>
                 <a class="btn btn-sm" href="#/math">打开今日任务</a>
             </div>
 
             <p class="small muted" style="margin:6px 0 0">
-                错一题连对会重新数；做满上限也算完成当天任务。完成后还想练，可以在数学页点“再来一轮”，加练不计积分。
-                正在进行的任务会保持开始时的学期和题数，改动从下一组任务生效。
+                做题数达到“每天最少做”，并且最后连续做对达到“连对要求”就可以结束；做满“最多做”也算完成当天任务。
+                中途答错只会让连对重新数，已做的题数保留。完成后还想练，可以在数学页点“再来一轮”，加练不计积分。
+                正在进行的任务会保持开始时的设置，改动从下一组任务生效。
             </p>
         </div>`;
 }
@@ -181,7 +197,7 @@ export async function render(root, ctx) {
             </div>
 
             <div class="settings-grid">
-                ${planCard('zh', '语文每日计划', '每天听写多少复习词、加入多少新词，单独设置。', settings)}
+                ${planCard('zh', '语文每日计划', '设置每天听写多少词、其中新学多少，单独设置。', settings)}
                 ${planCard('en', '英语每日计划', '认单词的节奏和语文分开，互不影响。', settings)}
                 ${mathCard(settings)}
 
@@ -310,7 +326,7 @@ export async function render(root, ctx) {
                         <h3>间隔复习</h3>
                         <p>基础复习节点为 1、2、4、7、15、30、60、120、180 天，再根据每个词的熟练度微调。答对就拉长间隔，答错就退回两级、第二天重来。</p>
                         <h3 style="margin-top:12px">每日分配</h3>
-                        <p>每天按“复习数量 + 新词数量”安排，语文和英语分别设置。先安排今天到期的复习词，再补上 3 天内到期的易错词，然后从未来词里补齐，最后加入当天的新词。新词会均匀穿插在复习词之间，避免连续出现太多生词。</p>
+                        <p>每天按“总词数”安排，语文和英语分别设置。先安排今天到期的复习词，再补上 3 天内到期的易错词；复习词不够时用新词补满，新词不够时再用复习词补。新词会均匀穿插在复习词之间，避免连续出现太多生词。</p>
                         <h3 style="margin-top:12px">参考资料</h3>
                         <p>
                             Ebbinghaus, H. (1885). <i>Über das Gedächtnis</i>.<br>
@@ -340,19 +356,23 @@ export async function render(root, ctx) {
         }
     }
 
-    function numberField(id, key, min, max) {
-        const input = root.querySelector(`#${id}`);
-        input.addEventListener('change', () => {
-            const value = Math.min(max, Math.max(min, Number(input.value) || min));
-            input.value = String(value);
-            save({ [key]: value });
-        });
-    }
-
     for (const lang of ['zh', 'en']) {
-        numberField(`${lang}ReviewPerDay`, `${lang}ReviewPerDay`, 0, 100);
-        numberField(`${lang}NewPerDay`, `${lang}NewPerDay`, 0, 50);
-        numberField(`${lang}MaxNew`, `${lang}MaxNew`, 0, 50);
+        const totalInput = root.querySelector(`#${lang}DailyTotal`);
+        const freshInput = root.querySelector(`#${lang}NewPerDay`);
+        const readPlan = () => {
+            const total = Math.min(100, Math.max(1, Math.round(Number(totalInput.value) || 20)));
+            const fresh = Math.min(Math.min(50, total), Math.max(0, Math.round(Number(freshInput.value) || 0)));
+            return { total, fresh };
+        };
+        const savePlan = async () => {
+            const { total, fresh } = readPlan();
+            totalInput.value = String(total);
+            freshInput.value = String(fresh);
+            freshInput.max = String(Math.min(50, total));
+            save({ [`${lang}DailyTotal`]: total, [`${lang}NewPerDay`]: fresh });
+        };
+        totalInput.addEventListener('change', savePlan);
+        freshInput.addEventListener('change', savePlan);
     }
 
     root.querySelector('#mathSemester').addEventListener('change', (event) => {
@@ -362,23 +382,52 @@ export async function render(root, ctx) {
         save({ mathGrade: grade, mathTerm: term });
     });
 
-    const mathCount = root.querySelector('#mathDailyCount');
+    const mathMin = root.querySelector('#mathMinCount');
+    const mathMax = root.querySelector('#mathMaxCount');
+    const mathStreak = root.querySelector('#mathStreakCount');
     const mathPreview = root.querySelector('#math-rule-preview');
-    // 输入过程中只更新规则预览，失焦或按回车时再保存
-    function previewMathRule() {
-        const count = Math.min(30, Math.max(10, Math.round(Number(mathCount.value) || 30)));
-        mathPreview.textContent = `做对 ${count} 道 · 最后连对 ${Math.min(20, count)} 道 · 最多做 ${count * 3} 道`;
-        return count;
+
+    function readMathRule() {
+        const min = Math.min(100, Math.max(1, Math.round(Number(mathMin.value) || 20)));
+        const max = Math.min(
+            300,
+            Math.max(min + 1, Math.round(Number(mathMax.value) || Math.max(min + 1, min * 3))),
+        );
+        const streak = Math.min(max, Math.max(1, Math.round(Number(mathStreak.value) || Math.min(20, min))));
+        return { min, max, streak };
     }
-    mathCount.addEventListener('input', previewMathRule);
-    mathCount.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') mathCount.blur();
-    });
-    mathCount.addEventListener('change', async () => {
-        const count = previewMathRule();
-        mathCount.value = String(count);
-        await save({ mathDailyCount: count });
-    });
+
+    function paintMathRule() {
+        const { min, max, streak } = readMathRule();
+        mathPreview.textContent = `做够至少 ${min} 道 · 连对 ${streak} 道可结束 · 最多做 ${max} 道`;
+    }
+
+    function syncMathInputs() {
+        const rule = readMathRule();
+        mathMin.value = String(rule.min);
+        mathMax.value = String(rule.max);
+        mathMax.min = String(rule.min + 1);
+        mathStreak.value = String(rule.streak);
+        mathStreak.max = String(rule.max);
+        paintMathRule();
+        return rule;
+    }
+
+    // 输入过程中只更新规则预览，失焦或按回车时再保存
+    for (const input of [mathMin, mathMax, mathStreak]) {
+        input.addEventListener('input', paintMathRule);
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') input.blur();
+        });
+        input.addEventListener('change', async () => {
+            const rule = syncMathInputs();
+            await save({
+                mathMinCount: rule.min,
+                mathMaxCount: rule.max,
+                mathStreakCount: rule.streak,
+            });
+        });
+    }
 
     root.querySelector('#order').addEventListener('change', (event) => save({ order: event.target.value }));
 

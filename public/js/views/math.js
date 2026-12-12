@@ -29,7 +29,8 @@ function semesterName(grade, term) {
 }
 
 function ruleText(config) {
-    return `做对 <b>${config.dailyCount}</b> 道 · 最后连对 <b>${config.streakRequired}</b> 道 · 最多做 <b>${config.maxCount}</b> 道`;
+    const minCount = config.minCount ?? config.dailyCount;
+    return `做够至少 <b>${minCount}</b> 道 · 连对 <b>${config.streakRequired}</b> 道可结束 · 最多做 <b>${config.maxCount}</b> 道`;
 }
 
 function semesterOptions(selectedGrade, selectedTerm) {
@@ -124,13 +125,13 @@ function renderHistory(items) {
 }
 
 function progressHtml(session) {
-    const width = session.targetCount ? Math.min(100, Math.round((session.correctCount / session.targetCount) * 100)) : 0;
+    const width = session.targetCount ? Math.min(100, Math.round((session.answeredCount / session.targetCount) * 100)) : 0;
     return `
         <div class="math-progress-head">
             <div class="math-progress-text" id="math-progress-text">
-                做对 <b>${session.correctCount}</b> 道（目标 ${session.targetCount}）
+                已做 <b>${session.answeredCount}</b> 道（最少 ${session.targetCount}）
+                · 做对 ${session.correctCount} 道
                 · 连对 <b>${session.currentStreak}</b>/${session.streakRequired}
-                · 已做 ${session.answeredCount}/${session.maxCount}
             </div>
             <div class="row math-clock-row">
                 <span class="math-clock" id="math-clock">用时 ${fmtClock(session.elapsedMs)}</span>
@@ -214,8 +215,9 @@ function startPanel(config) {
             <button class="btn btn-primary btn-lg" id="math-start" type="button">开始今天的任务</button>
             <div class="row wrap math-hero-chips">
                 <span class="chip">${escapeHtml(config.semesterLabel || semesterName(config.grade, config.term))}</span>
-                <span class="chip">每日 ${config.dailyCount} 道</span>
-                <span class="chip">上限 ${config.maxCount} 道</span>
+                <span class="chip">最少做 ${config.minCount ?? config.dailyCount} 道</span>
+                <span class="chip">连对 ${config.streakRequired} 道可结束</span>
+                <span class="chip">最多做 ${config.maxCount} 道</span>
             </div>
         </div>`;
 }
@@ -228,7 +230,7 @@ function donePanel(session) {
     const sub = extra
         ? `这一轮做了 ${session.answeredCount} 道，额外加练不计学习积分。`
         : completed
-          ? `做对 ${session.correctCount} 道（目标 ${session.targetCount} 道），最高连对 ${session.bestStreak} 道。`
+          ? `已做 ${session.answeredCount} 道（最少 ${session.targetCount} 道），做对 ${session.correctCount} 道，最高连对 ${session.bestStreak} 道。`
           : `已经做满 ${session.answeredCount} 道，这次也计入今天的学习积分。明天重新开始，不用把剩下的带到明天。`;
     const icon = extra ? '🎈' : completed ? '🎉' : '🌙';
     return `
@@ -346,14 +348,14 @@ function setFeedback(root, text, type = '') {
 function updateProgress(root, session) {
     const text = root.querySelector('#math-progress-text');
     if (text) {
-        text.innerHTML = `做对 <b>${session.correctCount}</b> 道（目标 ${session.targetCount}）
-            · 连对 <b>${session.currentStreak}</b>/${session.streakRequired}
-            · 已做 ${session.answeredCount}/${session.maxCount}`;
+        text.innerHTML = `已做 <b>${session.answeredCount}</b> 道（最少 ${session.targetCount}）
+            · 做对 ${session.correctCount} 道
+            · 连对 <b>${session.currentStreak}</b>/${session.streakRequired}`;
     }
     const bar = root.querySelector('#math-progress-bar');
     if (bar) {
         const width = session.targetCount
-            ? Math.min(100, Math.round((session.correctCount / session.targetCount) * 100))
+            ? Math.min(100, Math.round((session.answeredCount / session.targetCount) * 100))
             : 0;
         bar.style.width = `${width}%`;
     }
@@ -711,7 +713,7 @@ export async function renderSession(root, ctx, id) {
                         <div><strong>${pct(session.accuracy)}</strong><span>正确率</span></div>
                     </div>
                     <p class="small muted" style="margin:10px 0 0">
-                        做对 ${session.correctCount} 道（目标 ${session.targetCount} 道）· 连对要求 ${session.streakRequired} 道 · 已做 ${session.answeredCount}/${session.maxCount} 道
+                        已做 ${session.answeredCount} 道（最少 ${session.targetCount} 道）· 做对 ${session.correctCount} 道 · 连对要求 ${session.streakRequired} 道 · 最多 ${session.maxCount} 道
                     </p>
                     <p class="math-time-line">
                         本次用时 <b>${escapeHtml(fmtDuration(session.elapsedMs))}</b>

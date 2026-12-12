@@ -1797,6 +1797,25 @@ body.focus-mode .app-main {
     letter-spacing: 0.5px;
 }
 
+.sheet-hint {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 18px;
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    letter-spacing: 1px;
+}
+
+.sheet-hint span {
+    color: var(--ink);
+    font-family: var(--serif);
+    font-size: 14px;
+    letter-spacing: 2px;
+}
+
 .sheet-boxes {
     display: flex;
     justify-content: center;
@@ -4034,6 +4053,11 @@ body.drag-selecting .mobile-topbar {
     body.printing-sheet .sheet-item {
         background: #fff;
         border-color: #999;
+    }
+
+    body.printing-sheet .sheet-hint,
+    body.printing-sheet .sheet-hint span {
+        color: #333;
     }
 
     body.printing-sheet .sheet-box {

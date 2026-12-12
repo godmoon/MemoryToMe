@@ -101,8 +101,7 @@ function interleave(reviews, news, order) {
  */
 export function buildPlan(words, settings, date = todayStr()) {
     const target = clamp(settings.dailyTotal ?? 20, 1, 100);
-    const maxNew = Math.min(clamp(settings.maxNew ?? 10, 0, target), target);
-    const newPerDay = Math.min(clamp(settings.newPerDay ?? 5, 0, maxNew), maxNew);
+    const newPerDay = clamp(settings.newPerDay ?? 5, 0, target);
     const order = settings.order || 'mixed';
 
     const active = words.filter((w) => !w.archived && w.status !== 'suspended');
@@ -151,15 +150,18 @@ export function buildPlan(words, settings, date = todayStr()) {
     }
 
     const remaining = Math.max(0, target - picked.length);
-    const reviewTarget = Math.max(0, remaining - newPerDay);
+    // 提前复习的词里如果已经有新词，也算进今天的新词名额
+    const advancedNew = picked.filter((p) => p.kind === 'new').length;
+    const reviewTarget = Math.max(0, remaining - Math.max(0, newPerDay - advancedNew));
     const reviewTaken = () => picked.length - advanced.length;
     take(due, reviewTarget, 'review');
     if (reviewTaken() < reviewTarget) take(weak, reviewTarget - reviewTaken(), 'error');
     if (reviewTaken() < reviewTarget) take(future, reviewTarget - reviewTaken(), 'review');
 
-    const newQuota = Math.min(maxNew, target - picked.length);
-    take(fresh, newQuota, 'new');
+    // 复习词不够时，用新词把剩下的名额补满
+    take(fresh, Math.max(0, target - picked.length), 'new');
 
+    // 新词也不够时，再从未来复习词里补，尽量凑够总词数
     if (picked.length < target) take(future, target - picked.length, 'review');
 
     const advancedItems = picked.filter((p) => p.advanced);

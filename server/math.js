@@ -1027,12 +1027,15 @@ export function checkAnswer(expected, userAnswer) {
 
 /* ------------------------------- 数据访问 ------------------------------- */
 
-function mathRule(dailyCount) {
-    const targetCount = Math.min(30, Math.max(10, Math.round(Number(dailyCount) || 30)));
+function mathRule(settings = {}) {
+    const minCount = clamp(settings.mathMinCount ?? 20, 1, 100);
+    const maxCount = clamp(settings.mathMaxCount ?? Math.max(minCount + 1, minCount * 3), minCount + 1, 300);
+    const streakRequired = clamp(settings.mathStreakCount ?? Math.min(20, minCount), 1, maxCount);
     return {
-        targetCount,
-        streakRequired: Math.min(20, targetCount),
-        maxCount: targetCount * 3,
+        minCount,
+        targetCount: minCount,
+        maxCount,
+        streakRequired,
     };
 }
 
@@ -1130,7 +1133,7 @@ function sessionSummary(row) {
         ...session,
         accuracy: total ? Math.round((session.correctCount / total) * 100) : null,
         averageMs: total ? Math.round((session.elapsedMs || 0) / total) : 0,
-        remainingCorrect: Math.max(0, session.targetCount - session.correctCount),
+        remainingCount: Math.max(0, session.targetCount - session.answeredCount),
         remainingStreak: Math.max(0, session.streakRequired - session.currentStreak),
         finished: session.status !== 'active',
         // 当天第一次完成任务（含做满上限）后才有积分；额外加练不计积分
@@ -1236,13 +1239,15 @@ mathApi.get(
         const today = todayStr();
         const active = findActiveSession(today);
         const latest = active || findLatestSession(today);
-        const rule = mathRule(settings.mathDailyCount);
+        const rule = mathRule(settings);
         res.json({
             config: {
                 grade,
                 term,
                 semesterLabel: semesterLabel(grade, term),
-                dailyCount: rule.targetCount,
+                minCount: rule.minCount,
+                // 兼容旧前端字段名
+                dailyCount: rule.minCount,
                 streakRequired: rule.streakRequired,
                 maxCount: rule.maxCount,
             },
@@ -1286,7 +1291,7 @@ mathApi.post(
             if (!main || (main.status !== 'completed' && main.status !== 'capped')) {
                 return fail(res, 409, '先完成今天的任务，再来加练一轮');
             }
-            const rule = mathRule(settings.mathDailyCount);
+            const rule = mathRule(settings);
             const row = createSession(grade, term, rule, true);
             return res.json({ session: sessionPayload(row), extra: true });
         }
@@ -1296,7 +1301,7 @@ mathApi.post(
             return res.json({ session: sessionPayload(latest), alreadyDone: true });
         }
 
-        const rule = mathRule(settings.mathDailyCount);
+        const rule = mathRule(settings);
         const row = createSession(grade, term, rule, false);
         res.json({ session: sessionPayload(row) });
     }),
@@ -1360,7 +1365,7 @@ mathApi.post(
             const bestStreak = Math.max(session.best_streak, currentStreak);
 
             let status = 'active';
-            if (correctCount >= session.target_count && currentStreak >= session.streak_required) {
+            if (answeredCount >= session.target_count && currentStreak >= session.streak_required) {
                 status = 'completed';
             } else if (answeredCount >= session.max_count) {
                 status = 'capped';

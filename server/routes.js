@@ -124,23 +124,49 @@ api.patch(
         const body = req.body || {};
         const patch = {};
         const PLAN_LIMITS = {
-            zhReviewPerDay: [0, 100],
+            zhDailyTotal: [1, 100],
             zhNewPerDay: [0, 50],
-            zhMaxNew: [0, 50],
-            enReviewPerDay: [0, 100],
+            enDailyTotal: [1, 100],
             enNewPerDay: [0, 50],
-            enMaxNew: [0, 50],
         };
         for (const [key, [min, max]] of Object.entries(PLAN_LIMITS)) {
             if (body[key] !== undefined) patch[key] = clamp(body[key], min, max);
         }
+        if (Object.keys(PLAN_LIMITS).some((key) => patch[key] !== undefined)) {
+            const current = getSettings();
+            for (const lang of ['zh', 'en']) {
+                const total = patch[`${lang}DailyTotal`] ?? current[`${lang}DailyTotal`];
+                const fresh = patch[`${lang}NewPerDay`] ?? current[`${lang}NewPerDay`];
+                if (fresh > total) {
+                    return res.status(400).json({ error: '每天新词数不能超过每天总词数' });
+                }
+            }
+        }
         const MATH_LIMITS = {
             mathGrade: [1, 6],
             mathTerm: [1, 2],
-            mathDailyCount: [10, 30],
+            mathMinCount: [1, 100],
+            mathMaxCount: [2, 300],
+            mathStreakCount: [1, 300],
         };
         for (const [key, [min, max]] of Object.entries(MATH_LIMITS)) {
             if (body[key] !== undefined) patch[key] = clamp(body[key], min, max);
+        }
+        if (
+            patch.mathMinCount !== undefined ||
+            patch.mathMaxCount !== undefined ||
+            patch.mathStreakCount !== undefined
+        ) {
+            const current = getSettings();
+            const minCount = patch.mathMinCount ?? current.mathMinCount;
+            const maxCount = patch.mathMaxCount ?? current.mathMaxCount;
+            const streakCount = patch.mathStreakCount ?? current.mathStreakCount;
+            if (maxCount <= minCount) {
+                return res.status(400).json({ error: '每天最多做的题数必须大于最少做的题数' });
+            }
+            if (streakCount > maxCount) {
+                return res.status(400).json({ error: '连续做对的题数不能超过每天最多做的题数' });
+            }
         }
         if (body.ttsEngine !== undefined) {
             patch.ttsEngine = body.ttsEngine === 'browser' ? 'browser' : 'edge';
