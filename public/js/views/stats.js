@@ -330,6 +330,7 @@ function pointsReport(data) {
             <p class="small muted points-note">
                 连续学习每天在上一天基础上 +1 分，最高 7 分；中间断一天，基础分减 2 分，断几天减几个 2 分，
                 最低到 0，回来继续时从基础分 +1。正确率按 100 分折算，最多 +5 分。
+                语文、英语的新词在计算积分时按 0.1 权重折算（显示的正确率仍是实际答对数，不受权重影响）。
                 每科每天最多 12 分，完成才算。
                 ${totals.total ? `近 ${days.length} 天共 ${fmtPoints(totals.total)} 分。` : ''}
             </p>

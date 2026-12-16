@@ -7,6 +7,8 @@
  * - 中间断一天，基础分减 2（断几天就减几个 2，最低减到 0），回来继续时再从基础分 +1；
  *   例如第 4 天 4 分后断一天，下一次学习拿 3 分；
  * - 当天正确率折算成 0–5 分（正确率 / 100 × 5）；
+ * - 语文、英语的新词在计算积分时按 0.1 权重折算（复习词、易错词权重为 1），
+ *   但页面和统计里显示的正确率仍按实际答对数计算，不受这个权重影响；
  * - 当天积分 = 连续加成分 + 正确率积分，每科每天最多 12 分。
  *
  * 额外练习（config.extra）和数学额外加练（is_extra）不计分；
@@ -26,6 +28,8 @@ export const POINT_RULES = {
     maxPerformancePoints: 5,
     // 正确率按 100 分制折算
     accuracyMax: 100,
+    // 语文、英语新词在计算正确率积分时的权重（只影响积分，不影响展示的正确率）
+    newWordAccuracyWeight: 0.1,
 };
 
 const SUBJECT_LANG = { zh: 'zh', en: 'en' };
@@ -49,21 +53,32 @@ function subjectTotals(subject, date) {
                  WHERE date = ? AND is_extra = 0 AND status IN ('completed', 'capped')`,
             )
             .get(date);
-        return { correct: row.correct || 0, total: row.total || 0 };
+        return { correct: row.correct || 0, total: row.total || 0, newCorrect: 0, newTotal: 0 };
     }
 
     const rows = db
-        .prepare("SELECT config, correct, total FROM sessions WHERE date = ? AND lang = ? AND status = 'done'")
+        .prepare("SELECT id, config, correct, total FROM sessions WHERE date = ? AND lang = ? AND status = 'done'")
         .all(date, SUBJECT_LANG[subject]);
     let correct = 0;
     let total = 0;
+    let newCorrect = 0;
+    let newTotal = 0;
+    const newStmt = db.prepare(
+        `SELECT COALESCE(SUM(result = 'correct'), 0) AS correct,
+                COUNT(*) AS total
+         FROM session_items
+         WHERE session_id = ? AND kind = 'new' AND result IS NOT NULL`,
+    );
     for (const row of rows) {
         const config = safeJson(row.config, {});
         if (config.extra) continue; // 额外练习不计入当天正确率积分
         correct += row.correct || 0;
         total += row.total || 0;
+        const fresh = newStmt.get(row.id);
+        newCorrect += fresh.correct || 0;
+        newTotal += fresh.total || 0;
     }
-    return { correct, total };
+    return { correct, total, newCorrect, newTotal };
 }
 
 /** 某科所有完成过的日期，用于回溯连续天数。 */
@@ -188,7 +203,7 @@ function attendanceForDate(subject, date) {
  */
 export function refreshDailyPoints(date, subject) {
     if (!isSubject(subject)) return null;
-    const { correct, total } = subjectTotals(subject, date);
+    const { correct, total, newCorrect, newTotal } = subjectTotals(subject, date);
     const attendance = attendanceForDate(subject, date);
 
     if (!attendance || total <= 0) {
@@ -200,7 +215,26 @@ export function refreshDailyPoints(date, subject) {
     const attendancePoints = attendance.attendancePoints;
     const rawAccuracy = (correct / total) * POINT_RULES.accuracyMax;
     const accuracy = round1(Math.min(POINT_RULES.accuracyMax, rawAccuracy));
-    const performancePoints = round1((accuracy / POINT_RULES.accuracyMax) * POINT_RULES.maxPerformancePoints);
+
+    // 计算积分时，语文、英语的新词只占 0.1 权重（复习/易错词权重为 1）；
+    // 上面写入的 accuracy 仍是未加权的真实正确率，展示和统计都不变。
+    let pointAccuracy = accuracy;
+    if (subject !== 'math' && newTotal > 0) {
+        const countedNew = Math.min(newTotal, total);
+        const countedNewCorrect = Math.min(newCorrect, countedNew, correct);
+        const reviewTotal = total - countedNew;
+        const reviewCorrect = correct - countedNewCorrect;
+        const weight = POINT_RULES.newWordAccuracyWeight;
+        const weightedTotal = reviewTotal + countedNew * weight;
+        const weightedCorrect = reviewCorrect + countedNewCorrect * weight;
+        pointAccuracy =
+            weightedTotal > 0
+                ? Math.min(POINT_RULES.accuracyMax, (weightedCorrect / weightedTotal) * POINT_RULES.accuracyMax)
+                : 0;
+    }
+    const performancePoints = round1(
+        (pointAccuracy / POINT_RULES.accuracyMax) * POINT_RULES.maxPerformancePoints,
+    );
     const totalPoints = round1(attendancePoints + performancePoints);
 
     db.prepare(
